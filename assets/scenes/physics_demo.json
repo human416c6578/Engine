@@ -1,0 +1,464 @@
+{
+    "scene": {
+        "camera": {
+            "projection": [
+                0.5239583253860474,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.001001000404358,
+                1.0,
+                0.0,
+                0.0,
+                -0.10010010004043579,
+                0.0
+            ],
+            "rotation": [
+                -0.3399999737739563,
+                0.07999999076128006,
+                0.0
+            ],
+            "translation": [
+                -2.025801658630371,
+                -6.064367771148682,
+                -16.394983291625977
+            ],
+            "view": [
+                0.9968017339706421,
+                -0.02665051259100437,
+                0.07533994317054749,
+                0.0,
+                0.0,
+                0.9427546858787537,
+                0.33348706364631653,
+                0.0,
+                -0.07991468161344528,
+                -0.3324204981327057,
+                0.9397395253181458,
+                0.0,
+                0.7091227769851685,
+                0.2131943702697754,
+                17.5820255279541,
+                1.0
+            ]
+        },
+        "gameObjects": [
+            {
+                "id": 1,
+                "material": "physics-demo-neutral",
+                "name": "GameManager",
+                "script": "TestPhysics",
+                "transform": {
+                    "position": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        16.0,
+                        0.5,
+                        16.0
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 2,
+                "material": "physics-demo-wall",
+                "mesh": "CUBE",
+                "name": "Floor",
+                "transform": {
+                    "position": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        32.0,
+                        1.0,
+                        32.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        0.5,
+                        8.0,
+                        16.0
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 3,
+                "material": "physics-demo-wall",
+                "mesh": "CUBE",
+                "name": "Left Wall",
+                "transform": {
+                    "position": [
+                        -16.5,
+                        -8.5,
+                        0.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        1.0,
+                        16.0,
+                        32.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        0.5,
+                        8.0,
+                        16.0
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 4,
+                "material": "physics-demo-wall",
+                "mesh": "CUBE",
+                "name": "Right Wall",
+                "transform": {
+                    "position": [
+                        16.5,
+                        -8.5,
+                        0.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        1.0,
+                        16.0,
+                        32.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        17.0,
+                        8.0,
+                        0.5
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 5,
+                "material": "physics-demo-wall",
+                "mesh": "CUBE",
+                "name": "Back Wall",
+                "transform": {
+                    "position": [
+                        0.0,
+                        -8.5,
+                        16.5
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        34.0,
+                        16.0,
+                        1.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        17.0,
+                        8.0,
+                        0.5
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 6,
+                "name": "Front Wall",
+                "transform": {
+                    "position": [
+                        0.0,
+                        -8.5,
+                        -16.5
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        34.0,
+                        16.0,
+                        1.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.6499999761581421,
+                    "halfExtents": [
+                        17.0,
+                        0.5,
+                        17.0
+                    ],
+                    "localOffset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "shape": "box"
+                },
+                "id": 7,
+                "name": "Ceiling",
+                "transform": {
+                    "position": [
+                        0.0,
+                        -17.0,
+                        0.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        34.0,
+                        1.0,
+                        34.0
+                    ]
+                }
+            },
+            {
+                "id": 8,
+                "light": {
+                    "color": [
+                        1.0,
+                        0.8999999761581421,
+                        0.75
+                    ],
+                    "intensity": 4.019999980926514,
+                    "type": 1
+                },
+                "name": "Light1",
+                "transform": {
+                    "position": [
+                        -4.0,
+                        -7.0,
+                        -3.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                }
+            },
+            {
+                "id": 9,
+                "light": {
+                    "color": [
+                        0.699999988079071,
+                        0.800000011920929,
+                        1.0
+                    ],
+                    "intensity": 5.25,
+                    "type": 1
+                },
+                "name": "Light2",
+                "transform": {
+                    "position": [
+                        4.0,
+                        -5.0,
+                        3.0
+                    ],
+                    "rotation": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
+                    "scale": [
+                        1.0,
+                        1.0,
+                        1.0
+                    ]
+                }
+            },
+            {
+                "collider": {
+                    "friction": 0.5,
+                    "localOffset": [0.0, 0.0, 0.0],
+                    "radius": 1.0,
+                    "shape": "sphere"
+                },
+                "id": 10,
+                "material": "physics-demo-neutral",
+                "mesh": "SPHERE",
+                "name": "Controlled Sphere",
+                "rigidbody": {
+                    "isStatic": true,
+                    "mass": 1.0,
+                    "useGravity": false,
+                    "velocity": [0.0, 0.0, 0.0]
+                },
+                "script": "TestScript",
+                "transform": {
+                    "position": [11.0, -1.5, 11.0],
+                    "rotation": [0.0, 0.0, 0.0],
+                    "scale": [1.0, 1.0, 1.0]
+                }
+            }
+        ],
+        "materials": [
+            {
+                "ao": 1.0,
+                "aoTexture": "GUID_DUMMY",
+                "color": [
+                    0.2199999988079071,
+                    0.25,
+                    0.30000001192092896
+                ],
+                "diffuseTexture": "GUID_DUMMY",
+                "guid": "physics-demo-wall",
+                "heightScale": 0.0,
+                "heightTexture": "GUID_DUMMY",
+                "metallic": 0.0,
+                "metallicTexture": "GUID_DUMMY",
+                "name": "Enclosure",
+                "normalTexture": "GUID_DUMMY",
+                "roughness": 0.800000011920929,
+                "roughnessTexture": "GUID_DUMMY",
+                "uvScale": [
+                    1.0,
+                    1.0
+                ]
+            },
+            {
+                "ao": 1.0,
+                "aoTexture": "GUID_DUMMY",
+                "color": [
+                    0.550000011920929,
+                    0.6499999761581421,
+                    0.800000011920929
+                ],
+                "diffuseTexture": "GUID_DUMMY",
+                "guid": "physics-demo-neutral",
+                "heightScale": 0.0,
+                "heightTexture": "GUID_DUMMY",
+                "metallic": 0.0,
+                "metallicTexture": "GUID_DUMMY",
+                "name": "Physics Demo Neutral",
+                "normalTexture": "GUID_DUMMY",
+                "roughness": 0.699999988079071,
+                "roughnessTexture": "GUID_DUMMY",
+                "uvScale": [
+                    1.0,
+                    1.0
+                ]
+            }
+        ],
+        "meshes": [
+            {
+                "guid": "CUBE",
+                "name": "CUBE",
+                "path": "CUBE"
+            },
+            {
+                "guid": "SPHERE",
+                "name": "SPHERE",
+                "path": "SPHERE"
+            }
+        ],
+        "name": "physics_demo.json",
+        "postProcess": {
+            "blurScale": 0.0,
+            "enableFog": 0,
+            "enableTonemap": 1,
+            "exposure": 1.0,
+            "focusDistance": 15.0,
+            "focusRange": 20.0,
+            "fogColor": [
+                0.6000000238418579,
+                0.699999988079071,
+                0.800000011920929
+            ],
+            "fogEnd": 30.0,
+            "fogIntensity": 0.15000000596046448,
+            "fogStart": 0.0,
+            "maxBlur": 0.0
+        },
+        "textures": [
+            {
+                "guid": "GUID_DUMMY",
+                "name": "DUMMY",
+                "path": ""
+            }
+        ]
+    }
+}

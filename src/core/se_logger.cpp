@@ -3,7 +3,11 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace se::log
 {
@@ -28,8 +32,14 @@ namespace se::log
             const int body = std::vsnprintf(message + offset, sizeof(message) - offset, format, args);
             const auto length = body < 0 ? offset : std::min(offset + static_cast<std::size_t>(body), sizeof(message) - 2);
             message[length] = '\n';
-            // One syscall per message; no shared formatting buffer, mutex, or teardown dependency.
-            (void)::write(sink < 0 ? STDERR_FILENO : sink, message, length + 1);
+            // One output call per message; no shared formatting buffer or mutex.
+            // Both POSIX and the Windows CRT reserve descriptor 2 for stderr.
+            const int destination = sink < 0 ? 2 : sink;
+#if defined(_WIN32)
+            (void)::_write(destination, message, static_cast<unsigned int>(length + 1));
+#else
+            (void)::write(destination, message, length + 1);
+#endif
         }
     }
 
@@ -38,7 +48,11 @@ namespace se::log
         // No reconfiguration, including during shutdown. Called only before other work.
         if (sink >= 0) return;
         minimumLevel = level;
+#if defined(_WIN32)
+        sink = ::_fileno(stderr);
+#else
         sink = STDERR_FILENO;
+#endif
     }
 
     void debug(std::string_view component, const char* format, ...) noexcept
