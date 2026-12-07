@@ -1,22 +1,18 @@
 #pragma once
 
-#include "engine/core/se_device.hpp"
-
-// vulkan headers
 #include <vulkan/vulkan.h>
 
 // std lib headers
 #include <memory>
-#include <string>
 #include <vector>
 
 namespace se
 {
+  class SEDevice;
 
   class SESwapChain
   {
   public:
-    static constexpr int MAX_FRAMES_IN_FLIGHT = 3;
 
     SESwapChain(SEDevice &deviceRef, VkExtent2D windowExtent);
     SESwapChain(
@@ -26,12 +22,14 @@ namespace se
 
     SESwapChain(const SESwapChain &) = delete;
     SESwapChain &operator=(const SESwapChain &) = delete;
+    SESwapChain(SESwapChain&&) = delete;
+    SESwapChain& operator=(SESwapChain&&) = delete;
 
 	size_t getCurrentFrame() const { return currentFrame; }
     VkFramebuffer getFrameBuffer(int index) { return swapChainFramebuffers[index]; }
     VkRenderPass getRenderPass() { return renderPass; }
     VkImageView getImageView(int index) { return swapChainImageViews[index]; }
-    size_t imageCount() { return swapChainImages.size(); }
+    size_t imageCount() const { return swapChainImages.size(); }
     VkFormat getSwapChainImageFormat() { return swapChainImageFormat; }
     VkExtent2D getSwapChainExtent() { return swapChainExtent; }
     VkDescriptorSetLayout getDescriptorSetLayout() { return descriptorSetLayout; }
@@ -62,6 +60,7 @@ namespace se
     void createDescriptorSetLayout();
     void createFramebuffers();
     void createSyncObjects();
+    void destroyOwnedHandles() noexcept;
 
     // Helper functions
     VkSurfaceFormatKHR chooseSwapSurfaceFormat(
@@ -70,13 +69,13 @@ namespace se
         const std::vector<VkPresentModeKHR> &availablePresentModes);
     VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR &capabilities);
 
-    VkFormat swapChainImageFormat;
-    VkFormat swapChainDepthFormat;
-    VkExtent2D swapChainExtent;
+    VkFormat swapChainImageFormat{VK_FORMAT_UNDEFINED};
+    VkFormat swapChainDepthFormat{VK_FORMAT_UNDEFINED};
+    VkExtent2D swapChainExtent{};
 
     std::vector<VkFramebuffer> swapChainFramebuffers;
-    VkRenderPass renderPass;
-    VkDescriptorSetLayout descriptorSetLayout;
+    VkRenderPass renderPass{VK_NULL_HANDLE};
+    VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
 
     std::vector<VkImage> depthImages;
     std::vector<VkDeviceMemory> depthImageMemorys;
@@ -85,9 +84,9 @@ namespace se
     std::vector<VkImageView> swapChainImageViews;
 
     SEDevice &device;
-    VkExtent2D windowExtent;
+    VkExtent2D windowExtent{};
 
-    VkSwapchainKHR swapChain;
+    VkSwapchainKHR swapChain{VK_NULL_HANDLE};
     std::shared_ptr<SESwapChain> oldSwapChain;
 
     std::vector<VkSemaphore> imageAvailableSemaphores;

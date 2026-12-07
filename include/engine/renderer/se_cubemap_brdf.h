@@ -1,20 +1,31 @@
 #pragma once
+#include <vulkan/vulkan.h> // Vulkan handle types appear in this interface.
+#include <glm/glm.hpp> // glm::vec3 is passed by value.
+#include <memory>
+#include <string>
+#include "engine/renderer/se_pipeline.hpp" // bind() invokes SEPipeline inline.
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_renderer.hpp"
-#include "engine/renderer/se_pipeline.hpp"
-#include "engine/renderer/se_submesh.hpp"
+
 
 namespace se
 {
+	class SEDevice;
+	class SERenderer;
+	class SESubMesh;
+	class SETexture;
+	struct SubMeshBuilder;
+
 	class SECubemapBRDF
 	{
 	public:
 		SECubemapBRDF(SEDevice& device, SERenderer& renderer);
 
-		~SECubemapBRDF()
-		{
-		}
+		~SECubemapBRDF();
+
+		SECubemapBRDF(const SECubemapBRDF &) = delete;
+		SECubemapBRDF &operator=(const SECubemapBRDF &) = delete;
+		SECubemapBRDF(SECubemapBRDF &&) = delete;
+		SECubemapBRDF &operator=(SECubemapBRDF &&) = delete;
 
 		VkSampler getSampler() { return BRDFSampler; }
 		VkImage getImage() { return BRDFImage; }
@@ -51,23 +62,24 @@ namespace se
 
 		void createSampler();
 		void cleanup();
+		void destroyOwnedHandles() noexcept;
 
-		se::SESubMesh::Builder createCubeModel(glm::vec3 offset);
+		SubMeshBuilder createCubeModel(glm::vec3 offset);
 
 		SEDevice& seDevice;
 		SERenderer& seRenderer;
 
-		VkDescriptorSet descriptorSet;
-		VkDescriptorSetLayout descriptorSetLayout;
+		VkDescriptorSet descriptorSet{VK_NULL_HANDLE};
+		VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
 		std::unique_ptr<SEPipeline> sePipeline;
-		VkPipelineLayout pipelineLayout;
+		VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
 
-		VkImage BRDFImage;
-		VkImageView BRDFImageView;
-		VkDeviceMemory BRDFImageMemory;
-		VkSampler BRDFSampler;
+		VkImage BRDFImage{VK_NULL_HANDLE};
+		VkImageView BRDFImageView{VK_NULL_HANDLE};
+		VkDeviceMemory BRDFImageMemory{VK_NULL_HANDLE};
+		VkSampler BRDFSampler{VK_NULL_HANDLE};
 
-		std::unique_ptr<se::SESubMesh> cubeMesh;
+		std::unique_ptr<SESubMesh> cubeMesh;
 	};
 }
 

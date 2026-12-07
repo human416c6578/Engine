@@ -1,10 +1,30 @@
 ﻿#include "engine/renderer/se_mesh_system.hpp"
+#include "engine/renderer/se_pbr_material.hpp"
+#include "engine/core/se_logger.hpp"
+#include "engine/renderer/se_material_system.hpp"
+#include "engine/renderer/se_mesh.hpp"
+#include "engine/renderer/se_submesh.hpp"
+#include "engine/renderer/se_texture_system.hpp"
+#include "engine/vulkan/se_device.hpp"
+
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
+
+#include <glm/glm.hpp>
 
 #include <filesystem>
+#include <iostream>
+#include <memory>
+#include <vector>
+
+#define ASSIMP_LOAD_FLAGS (aiProcess_Triangulate | aiProcess_FlipUVs | aiProcess_CalcTangentSpace | aiProcess_JoinIdenticalVertices | aiProcess_GenSmoothNormals | aiProcess_OptimizeMeshes | aiProcess_ValidateDataStructure)
 
 namespace se
 {
-	MeshSystem::MeshSystem(se::SEDevice& device) : seDevice{ device }
+	MeshSystem::MeshSystem(se::SEDevice& device, se::MaterialSystem& materials,
+		se::TextureSystem& textures)
+		: seDevice{device}, materialSystem{materials}, textureSystem{textures}
 	{
 	}
 
@@ -19,7 +39,7 @@ namespace se
 
 		if (!pScene || pScene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !pScene->mRootNode)
 		{
-			std::cerr << "ERROR::ASSIMP::" << Importer.GetErrorString() << std::endl;
+			log::error("Assimp", "%s", Importer.GetErrorString());
 			return nullptr;
 		}
 
@@ -38,7 +58,7 @@ namespace se
 					std::string name = material->GetName().C_Str();
                     std::string base_path = GetBaseDir(path) + "/";
 
-                    std::shared_ptr<se::SEMaterial> seMaterial = materialSystem->CreatePBRMaterial(guid + "_material_" + std::to_string(i), name + "_material_" + std::to_string(i));
+                    std::shared_ptr<se::SEMaterial> seMaterial = materialSystem.CreatePBRMaterial(guid + "_material_" + std::to_string(i), name + "_material_" + std::to_string(i));
 
                     float metallic = 0.05f;
                     float roughness = 0.95f;
@@ -58,39 +78,39 @@ namespace se
                     aiString diffuseTexturePath, normalTexturePath, specularTexturePath, roughnessTexturePath, aoTexturePath;
                     if (material->GetTexture(aiTextureType_DIFFUSE, 0, &diffuseTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> diffuseTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + diffuseTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> diffuseTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + diffuseTexturePath.C_Str());
                         seMaterial->setDiffuseTexture(diffuseTexture);
                     }
                     if (material->GetTexture(aiTextureType_NORMALS, 0, &normalTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> normalTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + normalTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> normalTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + normalTexturePath.C_Str());
                         seMaterial->setNormalTexture(normalTexture);
                     }
 
                     if (material->GetTexture(aiTextureType_METALNESS, 0, &specularTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> specularTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + specularTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> specularTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + specularTexturePath.C_Str());
 						seMaterial->setMetallicTexture(specularTexture);
                     }
                     else if(material->GetTexture(aiTextureType_SPECULAR, 0, &specularTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> specularTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + specularTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> specularTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + specularTexturePath.C_Str());
                         seMaterial->setMetallicTexture(specularTexture);
                     }
                     if (material->GetTexture(aiTextureType_DIFFUSE_ROUGHNESS, 0, &roughnessTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> roughnessTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + roughnessTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> roughnessTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + roughnessTexturePath.C_Str());
                         seMaterial->setRoughnessTexture(roughnessTexture);
                     }
                     else if (material->GetTexture(aiTextureType_SHININESS, 0, &roughnessTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> roughnessTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + roughnessTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> roughnessTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + roughnessTexturePath.C_Str());
 						seMaterial->setRoughnessTexture(roughnessTexture);
                     }
 
                     if (material->GetTexture(aiTextureType_AMBIENT, 0, &aoTexturePath, nullptr, nullptr, nullptr, nullptr, nullptr) == aiReturn_SUCCESS)
                     {
-                        std::shared_ptr<se::SETexture> aoTexture = textureSystem->loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + aoTexturePath.C_Str());
+                        std::shared_ptr<se::SETexture> aoTexture = textureSystem.loadTexture(guid + "_texture_" + std::to_string(i), name + "_texture_" + std::to_string(i), base_path + aoTexturePath.C_Str());
 						seMaterial->setAOTexture(aoTexture);
                     }
 
@@ -328,6 +348,64 @@ namespace se
         meshes[guid] = sphereMesh;
 
         return sphereMesh;
+    }
+
+    std::shared_ptr<se::SEMesh> MeshSystem::createCylinder(const std::string& guid, const std::string& name)
+    {
+        se::SESubMesh::Builder builder{};
+        constexpr uint32_t segments = 32;
+        constexpr float radius = 0.5f;
+        constexpr float halfHeight = 0.5f;
+
+        // Duplicate the seam so U can wrap from 1 back to 0. Side normals
+        // are radial; cap vertices are separate to preserve the sharp rims.
+        for (uint32_t i = 0; i <= segments; ++i)
+        {
+            const float u = static_cast<float>(i) / segments;
+            const float angle = i == segments ? 0.0f : u * glm::two_pi<float>();
+            const float x = std::cos(angle);
+            const float z = std::sin(angle);
+            const glm::vec3 normal{x, 0.0f, z};
+            builder.vertices.push_back({{radius * x, -halfHeight, radius * z}, normal, {u, 0.0f}});
+            builder.vertices.push_back({{radius * x,  halfHeight, radius * z}, normal, {u, 1.0f}});
+        }
+        for (uint32_t i = 0; i < segments; ++i)
+        {
+            const uint32_t bottom = 2 * i;
+            builder.indices.insert(builder.indices.end(),
+                {bottom, bottom + 1, bottom + 2,
+                 bottom + 1, bottom + 3, bottom + 2});
+        }
+
+        for (int cap = 0; cap < 2; ++cap)
+        {
+            const float sign = cap == 0 ? -1.0f : 1.0f;
+            const float y = sign * halfHeight;
+            const glm::vec3 normal{0.0f, sign, 0.0f};
+            const uint32_t center = static_cast<uint32_t>(builder.vertices.size());
+            builder.vertices.push_back({{0.0f, y, 0.0f}, normal, {0.5f, 0.5f}});
+            const uint32_t ring = center + 1;
+            for (uint32_t i = 0; i <= segments; ++i)
+            {
+                const float angle = i == segments ? 0.0f :
+                    static_cast<float>(i) / segments * glm::two_pi<float>();
+                const float x = std::cos(angle);
+                const float z = std::sin(angle);
+                builder.vertices.push_back({{radius * x, y, radius * z}, normal,
+                                            {0.5f + 0.5f * x, 0.5f + 0.5f * z}});
+            }
+            for (uint32_t i = 0; i < segments; ++i)
+            {
+                if (cap == 0)
+                    builder.indices.insert(builder.indices.end(), {center, ring + i, ring + i + 1});
+                else
+                    builder.indices.insert(builder.indices.end(), {center, ring + i + 1, ring + i});
+            }
+        }
+
+        auto mesh = std::make_shared<se::SEMesh>(seDevice, builder, guid, name);
+        meshes[guid] = mesh;
+        return mesh;
     }
 
     std::string MeshSystem::GetBaseDir(const std::string& path)

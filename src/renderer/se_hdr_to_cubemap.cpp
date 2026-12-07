@@ -1,21 +1,33 @@
 #include "engine/renderer/se_hdr_to_cubemap.h"
+#include "engine/core/se_logger.hpp"
+#include "engine/vulkan/se_device.hpp"
+#include "engine/renderer/se_renderer.hpp"
+#include "engine/renderer/se_submesh.hpp"
+#include "engine/renderer/se_texture.hpp"
+#include "engine/renderer/se_offscreen_renderer.hpp"
+#include "engine/vulkan/se_vk_result.hpp"
 #include "engine/core/se_camera.hpp"
 #include "engine/scene/se_gameobject.hpp"
 
 #include <third_party/stb/stb_image.h>
+#include <utility>
 
 namespace se
 {
 	SEHdrToCubemap::SEHdrToCubemap(SEDevice& device, SERenderer& renderer, const std::string& textureFilepath): seDevice{ device }, seRenderer{ renderer }
 	{
 		int width, height, texChannels;
-		stbi_uc* pixels = stbi_load(textureFilepath.c_str(), &width, &height, &texChannels, STBI_rgb_alpha);
+		se::SETexture::ImagePixels pixels{
+			stbi_load(textureFilepath.c_str(), &width, &height, &texChannels, STBI_rgb_alpha),
+			&stbi_image_free};
 
 		if (!pixels)
 		{
 			throw std::runtime_error("Failed to load texture image: " + textureFilepath);
 		}
-		mapTexture = std::make_shared<se::SETexture>(seDevice, "GUID_CUBEMAP", "CUBEMAP", pixels, width, height);
+		try
+		{
+		mapTexture = std::make_shared<se::SETexture>(seDevice, "GUID_CUBEMAP", "CUBEMAP", std::move(pixels), width, height);
 
 		se::SESubMesh::Builder builder = createCubeModel({ 0, 0, 0 });
 		cubeMesh = std::make_unique<se::SESubMesh>(seDevice, builder);
@@ -25,6 +37,42 @@ namespace se
 		createPipelineLayout();
 		createPipeline(renderer.getOffscreenRenderer()->getRenderPass(), "shaders/cubemapVert.spv", "shaders/cubemapConvert.spv");
 		createCubemapImage();
+		}
+		catch (...)
+		{
+			destroyOwnedHandles();
+			throw;
+		}
+	}
+
+	SEHdrToCubemap::~SEHdrToCubemap()
+	{
+		destroyOwnedHandles();
+	}
+
+	void SEHdrToCubemap::destroyOwnedHandles() noexcept
+	{
+		cleanup();
+		if (cubeMapSampler != VK_NULL_HANDLE)
+		{
+			vkDestroySampler(seDevice.device(), cubeMapSampler, nullptr);
+			cubeMapSampler = VK_NULL_HANDLE;
+		}
+		if (cubeMapImageView != VK_NULL_HANDLE)
+		{
+			vkDestroyImageView(seDevice.device(), cubeMapImageView, nullptr);
+			cubeMapImageView = VK_NULL_HANDLE;
+		}
+		if (cubeMapImage != VK_NULL_HANDLE)
+		{
+			vkDestroyImage(seDevice.device(), cubeMapImage, nullptr);
+			cubeMapImage = VK_NULL_HANDLE;
+		}
+		if (cubeMapImageMemory != VK_NULL_HANDLE)
+		{
+			vkFreeMemory(seDevice.device(), cubeMapImageMemory, nullptr);
+			cubeMapImageMemory = VK_NULL_HANDLE;
+		}
 	}
 	
 	void SEHdrToCubemap::createPipelineLayout()
@@ -34,11 +82,7 @@ namespace se
 		pipelineLayoutInfo.setLayoutCount = 1;
 		pipelineLayoutInfo.pSetLayouts = &descriptorSetLayout;
 		pipelineLayoutInfo.pushConstantRangeCount = 0;
-		if (vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout) !=
-			VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to create pipeline layout!");
-		}
+		checkVkResult(vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
 	}
 
 	void SEHdrToCubemap::createPipeline(VkRenderPass renderPass, const std::string vertPath, const std::string fragPath)
@@ -65,10 +109,7 @@ namespace se
 		allocInfo.descriptorSetCount = 1;
 		allocInfo.pSetLayouts = &descriptorSetLayout;
 
-		if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSet) != VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to allocate descriptor sets!");
-		}
+		checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSet), "vkAllocateDescriptorSets");
 
 		// Descriptor writes array
 		std::vector<VkWriteDescriptorSet> descriptorWrites(2);
@@ -141,10 +182,7 @@ namespace se
 		layoutInfo.pBindings = bindings.data();
 
 		// Create the descriptor set layout
-		if (vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to create descriptor set layout!");
-		}
+		checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &descriptorSetLayout), "vkCreateDescriptorSetLayout");
 	}
 
 	void SEHdrToCubemap::createCubemapImage()
@@ -177,9 +215,7 @@ namespace se
 		viewInfo.subresourceRange.baseArrayLayer = 0;
 		viewInfo.subresourceRange.layerCount = 6;
 
-		if (vkCreateImageView(seDevice.device(), &viewInfo, nullptr, &cubeMapImageView) != VK_SUCCESS) {
-			throw std::runtime_error("Failed to create cubemap image view!");
-		}
+		checkVkResult(vkCreateImageView(seDevice.device(), &viewInfo, nullptr, &cubeMapImageView), "vkCreateImageView");
 	}
 
 	void SEHdrToCubemap::draw(VkCommandBuffer commandBuffer)
@@ -225,36 +261,35 @@ namespace se
 			ubo.view = camera.getView();
 			ubo.cameraPos = viewerObject.getTransform().translation;
 
-			seDevice.updateUniformBuffers(ubo);
-			if (auto commandBuffer = offscreenRenderer->beginFrame())
+			seDevice.updateUniformBuffers(0, ubo);
 			{
-				offscreenRenderer->beginRenderPass(commandBuffer);
+			    VkCommandBuffer commandBuffer = seDevice.beginSingleTimeCommands();
+				offscreenRenderer->beginRenderPass(commandBuffer, 0);
 
 				draw(commandBuffer);
 
 				offscreenRenderer->endRenderPass(commandBuffer);
-				offscreenRenderer->endFrame();
-
+				
 				// Copy from offscreen render target to cube map image
-				VkCommandBuffer cmdBuffer = seDevice.beginSingleTimeCommands();
+				
 
 				VkImageMemoryBarrier barrier{};
 				barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-				barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+				barrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 				barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 				barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-				barrier.image = offscreenRenderer->getColorImage(offscreenRenderer->getCurrentFrame());
+				barrier.image = offscreenRenderer->getColorImage(0);
 				barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 				barrier.subresourceRange.baseMipLevel = 0;
 				barrier.subresourceRange.levelCount = 1;
 				barrier.subresourceRange.baseArrayLayer = 0;
 				barrier.subresourceRange.layerCount = 1;
 				barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-				barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+				barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 
 				vkCmdPipelineBarrier(
-					cmdBuffer,
+					commandBuffer,
 					VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 					VK_PIPELINE_STAGE_TRANSFER_BIT,
 					0,
@@ -279,7 +314,7 @@ namespace se
 				dstBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; // Preparing for transfer write
 
 				vkCmdPipelineBarrier(
-					cmdBuffer,
+					commandBuffer,
 					VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, // No previous stages
 					VK_PIPELINE_STAGE_TRANSFER_BIT,    // Transfer stage
 					0,
@@ -303,8 +338,8 @@ namespace se
 
 
 				vkCmdCopyImage(
-					cmdBuffer,
-					offscreenRenderer->getColorImage(offscreenRenderer->getCurrentFrame()), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+					commandBuffer,
+					offscreenRenderer->getColorImage(0), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 					cubeMapImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 					1, &region
 				);
@@ -328,7 +363,7 @@ namespace se
 
 				
 				vkCmdPipelineBarrier(
-					cmdBuffer,
+					commandBuffer,
 					VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 					0,
@@ -338,7 +373,7 @@ namespace se
 				);
 				
 
-				seDevice.endSingleTimeCommands(cmdBuffer);
+				seDevice.endSingleTimeCommands(commandBuffer);
 			}
 		}
 
@@ -366,15 +401,28 @@ namespace se
 		samplerInfo.maxLod = static_cast<float>(1.0);
 		samplerInfo.mipLodBias = 0.0f;
 
-		if (vkCreateSampler(seDevice.device(), &samplerInfo, nullptr, &cubeMapSampler) != VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to create texture sampler!");
-		}
+		checkVkResult(vkCreateSampler(seDevice.device(), &samplerInfo, nullptr, &cubeMapSampler), "vkCreateSampler");
 	}
 
 	void SEHdrToCubemap::cleanup()
 	{
-
+		if (descriptorSet != VK_NULL_HANDLE)
+		{
+			seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSet),
+				"vkFreeDescriptorSets(SEHdrToCubemap)");
+			descriptorSet = VK_NULL_HANDLE;
+		}
+		sePipeline.reset();
+		if (pipelineLayout != VK_NULL_HANDLE)
+		{
+			vkDestroyPipelineLayout(seDevice.device(), pipelineLayout, nullptr);
+			pipelineLayout = VK_NULL_HANDLE;
+		}
+		if (descriptorSetLayout != VK_NULL_HANDLE)
+		{
+			vkDestroyDescriptorSetLayout(seDevice.device(), descriptorSetLayout, nullptr);
+			descriptorSetLayout = VK_NULL_HANDLE;
+		}
 	}
 
 
@@ -529,7 +577,7 @@ namespace se
 			throw std::runtime_error("Failed to save image!");
 		}
 
-		std::cout << "Image saved to " << filename << std::endl;
+		log::info("Cubemap", "Image saved to %s", filename.c_str());
 	}
 	*/
 

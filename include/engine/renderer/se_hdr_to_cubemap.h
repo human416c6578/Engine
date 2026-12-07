@@ -1,20 +1,31 @@
 #pragma once
+#include <vulkan/vulkan.h> // Vulkan handle types appear in this interface.
+#include <glm/glm.hpp> // glm::vec3 is passed by value.
+#include <memory>
+#include <string>
+#include "engine/renderer/se_pipeline.hpp" // bind() invokes SEPipeline inline.
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_renderer.hpp"
-#include "engine/renderer/se_pipeline.hpp"
-#include "engine/renderer/se_submesh.hpp"
+
 
 namespace se 
 {
+	class SEDevice;
+	class SERenderer;
+	class SESubMesh;
+	class SETexture;
+	struct SubMeshBuilder;
+
 	class SEHdrToCubemap
 	{
 	public:
 		SEHdrToCubemap(SEDevice& device, SERenderer& renderPass, const std::string& textureFilepath);
 		
-		~SEHdrToCubemap()
-		{
-		}
+		~SEHdrToCubemap();
+
+		SEHdrToCubemap(const SEHdrToCubemap &) = delete;
+		SEHdrToCubemap &operator=(const SEHdrToCubemap &) = delete;
+		SEHdrToCubemap(SEHdrToCubemap &&) = delete;
+		SEHdrToCubemap &operator=(SEHdrToCubemap &&) = delete;
 
 		VkSampler getSampler() { return cubeMapSampler; }
 		VkImageView getImageView() { return cubeMapImageView; }
@@ -49,22 +60,23 @@ namespace se
 
 		void createSampler();
 		void cleanup();
+		void destroyOwnedHandles() noexcept;
 
-		se::SESubMesh::Builder createCubeModel(glm::vec3 offset);
+		SubMeshBuilder createCubeModel(glm::vec3 offset);
 
 		SEDevice& seDevice;
 		SERenderer& seRenderer;
 
-		VkDescriptorSet descriptorSet;
-		VkDescriptorSetLayout descriptorSetLayout;
+		VkDescriptorSet descriptorSet{VK_NULL_HANDLE};
+		VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
 		std::unique_ptr<SEPipeline> sePipeline;
-		VkPipelineLayout pipelineLayout;
+		VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
 
-		VkImage cubeMapImage;
-		VkImageView cubeMapImageView;
-		VkDeviceMemory cubeMapImageMemory;
+		VkImage cubeMapImage{VK_NULL_HANDLE};
+		VkImageView cubeMapImageView{VK_NULL_HANDLE};
+		VkDeviceMemory cubeMapImageMemory{VK_NULL_HANDLE};
 
-		VkSampler cubeMapSampler;
+		VkSampler cubeMapSampler{VK_NULL_HANDLE};
 
 		std::shared_ptr<se::SESubMesh> cubeMesh;
 		std::shared_ptr<se::SETexture> mapTexture;

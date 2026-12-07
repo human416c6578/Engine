@@ -1,12 +1,20 @@
 #include "engine/renderer/se_renderer.hpp"
+#include "engine/core/se_logger.hpp"
+#include "engine/renderer/se_swap_chain.hpp"
+#include <GLFW/glfw3.h>
+#include "engine/vulkan/se_device.hpp"
+#include "engine/platform/se_window.hpp"
+#include "engine/renderer/se_offscreen_renderer.hpp"
+#include "engine/vulkan/se_vk_result.hpp"
 
 #include <array>
+#include <cstdio>
 #include <cassert>
+#include <exception>
 #include <stdexcept>
 
 namespace se
 {
-
     SERenderer::SERenderer(SEWindow& window, SEDevice& device)
         : seWindow{ window }, seDevice{ device }
     {
@@ -15,7 +23,19 @@ namespace se
         createCommandBuffers();
     }
 
-    SERenderer::~SERenderer() { freeCommandBuffers(); }
+    VkRenderPass SERenderer::getSwapChainRenderPass() const { return seSwapChain->getRenderPass(); }
+
+    uint32_t SERenderer::getSwapChainImageCount() const
+    {
+        return static_cast<uint32_t>(seSwapChain->imageCount());
+    }
+
+    float SERenderer::getAspectRatio() const { return seSwapChain->extentAspectRatio(); }
+
+    SERenderer::~SERenderer()
+    {
+        freeCommandBuffers();
+    }
 
     void SERenderer::recreateSwapChain()
     {
@@ -25,7 +45,9 @@ namespace se
             extent = seWindow.getExtent();
             glfwWaitEvents();
         }
-        vkDeviceWaitIdle(seDevice.device());
+        log::info("Renderer", "recreateSwapChain extent=%ux%u", extent.width, extent.height);
+        checkVkResult(vkDeviceWaitIdle(seDevice.device()), "vkDeviceWaitIdle(swapchain recreation)");
+        seDevice.closeDisposalsAfterIdle();
 
         if (seSwapChain == nullptr)
         {
@@ -36,16 +58,17 @@ namespace se
             std::shared_ptr<SESwapChain> oldSwapChain = std::move(seSwapChain);
             seSwapChain = std::make_unique<SESwapChain>(seDevice, extent, oldSwapChain);
 
-            if (!oldSwapChain->compareSwapFormats(*seSwapChain.get()))
+            if (!oldSwapChain->compareSwapFormats(*seSwapChain))
             {
                 throw std::runtime_error("Swap chain image(or depth) format has changed!");
             }
         }
+        seDevice.openDisposals(static_cast<uint32_t>(seSwapChain->getCurrentFrame()));
     }
 
     void SERenderer::createCommandBuffers()
     {
-        commandBuffers.resize(SESwapChain::MAX_FRAMES_IN_FLIGHT);
+        commandBuffers.resize(MAX_FRAMES_IN_FLIGHT);
 
         VkCommandBufferAllocateInfo allocInfo{};
         allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
@@ -53,15 +76,17 @@ namespace se
         allocInfo.commandPool = seDevice.getCommandPool();
         allocInfo.commandBufferCount = static_cast<uint32_t>(commandBuffers.size());
 
-        if (vkAllocateCommandBuffers(seDevice.device(), &allocInfo, commandBuffers.data()) !=
-            VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to allocate command buffers!");
-        }
+        checkVkResult(vkAllocateCommandBuffers(seDevice.device(), &allocInfo, commandBuffers.data()),
+            "vkAllocateCommandBuffers(renderer)");
     }
 
     void SERenderer::freeCommandBuffers()
     {
+        if (commandBuffers.empty())
+        {
+            return;
+        }
+
         vkFreeCommandBuffers(
             seDevice.device(),
             seDevice.getCommandPool(),
@@ -70,70 +95,99 @@ namespace se
         commandBuffers.clear();
     }
 
-    VkCommandBuffer SERenderer::beginFrame()
+    void SERenderer::stopFrameSubmission() noexcept
     {
+        frameSubmissionStopped = true; // Permanently forbid resubmitting an abandoned recording.
+    }
+
+    void SERenderer::discardFrameRecordingAfterIdle() noexcept
+    {
+        if (!frameSubmissionStopped)
+        {
+            log::error("Renderer", "Discard requires stopped submission and device idle");
+            std::terminate();
+        }
+        if (activeFrame.commandBuffer != VK_NULL_HANDLE)
+        {
+            const auto result = vkResetCommandBuffer(activeFrame.commandBuffer, 0);
+            seDevice.logResult(result, "vkResetCommandBuffer(shutdown discard)");
+            if (result != VK_SUCCESS) std::terminate();
+        }
+        activeFrame = {};
+        isFrameStarted = false;
+        seDevice.abandonDisposalRecording();
+    }
+
+    std::optional<FrameContext> SERenderer::beginFrame()
+    {
+        if (frameSubmissionStopped) throw std::logic_error("Frame submission stopped");
         assert(!isFrameStarted && "Can't call beginFrame while already in progress");
 
-        auto result = seSwapChain->acquireNextImage(&currentImageIndex);
+        uint32_t imageIndex = 0;
+        const auto result = seSwapChain->acquireNextImage(&imageIndex);
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {
             recreateSwapChain();
-            return nullptr;
+            return std::nullopt;
         }
 
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
-        {
-            throw std::runtime_error("failed to acquire swap chain image!");
-        }
+            checkVkResult(result, "vkAcquireNextImageKHR");
 
+        const auto frameIndex = static_cast<uint32_t>(seSwapChain->getCurrentFrame());
+        const auto commandBuffer = commandBuffers[frameIndex];
+        seDevice.beginDisposalFrameAfterFence(frameIndex);
+        // Retain even on begin failure so shutdown can reset/discard this buffer.
+        activeFrame = FrameContext{ frameIndex, imageIndex, commandBuffer };
         isFrameStarted = true;
 
-        auto commandBuffer = getCurrentCommandBuffer();
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        checkVkResult(vkBeginCommandBuffer(commandBuffer, &beginInfo), "vkBeginCommandBuffer(renderer)");
 
-        if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to begin recording command buffer!");
-        }
-        return commandBuffer;
+        return activeFrame;
     }
 
-    void SERenderer::endFrame()
+    void SERenderer::endFrame(const FrameContext& frame)
     {
+        if (frameSubmissionStopped) throw std::logic_error("Frame submission stopped");
         assert(isFrameStarted && "Can't call endFrame while frame is not in progress");
-        auto commandBuffer = getCurrentCommandBuffer();
-        if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to record command buffer!");
-        }
+        assert(frame.frameIndex == activeFrame.frameIndex);
+        assert(frame.swapchainImageIndex == activeFrame.swapchainImageIndex);
+        assert(frame.commandBuffer == activeFrame.commandBuffer);
 
-        auto result = seSwapChain->submitCommandBuffers(&commandBuffer, &currentImageIndex);
+        checkVkResult(vkEndCommandBuffer(frame.commandBuffer), "vkEndCommandBuffer(renderer)");
+
+        auto imageIndex = frame.swapchainImageIndex;
+        const auto result = seSwapChain->submitCommandBuffers(&frame.commandBuffer, &imageIndex);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR ||
             seWindow.wasWindowResized())
         {
             seWindow.resetWindowResizedFlag();
+            isFrameStarted = false;
             recreateSwapChain();
         }
         else if (result != VK_SUCCESS)
         {
-            throw std::runtime_error("failed to present swap chain image!");
+            isFrameStarted = false;
+            activeFrame = {};
+            checkVkResult(result, "vkQueuePresentKHR");
         }
 
         isFrameStarted = false;
+        activeFrame = {};
     }
 
-    void SERenderer::beginSwapChainRenderPass(VkCommandBuffer commandBuffer)
+    void SERenderer::beginSwapChainRenderPass(const FrameContext& frame)
     {
         assert(isFrameStarted && "Can't call beginSwapChainRenderPass if frame is not in progress");
-        assert(
-            commandBuffer == getCurrentCommandBuffer() &&
-            "Can't begin render pass on command buffer from a different frame");
+        assert(frame.commandBuffer == activeFrame.commandBuffer);
+        assert(frame.swapchainImageIndex == activeFrame.swapchainImageIndex);
 
         VkRenderPassBeginInfo renderPassInfo{};
         renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderPassInfo.renderPass = seSwapChain->getRenderPass();
-        renderPassInfo.framebuffer = seSwapChain->getFrameBuffer(currentImageIndex);
+        renderPassInfo.framebuffer = seSwapChain->getFrameBuffer(frame.swapchainImageIndex);
 
         renderPassInfo.renderArea.offset = { 0, 0 };
         renderPassInfo.renderArea.extent = seSwapChain->getSwapChainExtent();
@@ -144,7 +198,7 @@ namespace se
         renderPassInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
         renderPassInfo.pClearValues = clearValues.data();
 
-        vkCmdBeginRenderPass(commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBeginRenderPass(frame.commandBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 
         VkViewport viewport{};
         viewport.x = 0.0f;
@@ -154,17 +208,15 @@ namespace se
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
         VkRect2D scissor{ {0, 0}, seSwapChain->getSwapChainExtent() };
-        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+        vkCmdSetViewport(frame.commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(frame.commandBuffer, 0, 1, &scissor);
     }
 
-    void SERenderer::endSwapChainRenderPass(VkCommandBuffer commandBuffer)
+    void SERenderer::endSwapChainRenderPass(const FrameContext& frame)
     {
         assert(isFrameStarted && "Can't call endSwapChainRenderPass if frame is not in progress");
-        assert(
-            commandBuffer == getCurrentCommandBuffer() &&
-            "Can't end render pass on command buffer from a different frame");
-        vkCmdEndRenderPass(commandBuffer);
+        assert(frame.commandBuffer == activeFrame.commandBuffer);
+        assert(frame.swapchainImageIndex == activeFrame.swapchainImageIndex);
+        vkCmdEndRenderPass(frame.commandBuffer);
     }
-
 }

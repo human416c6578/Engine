@@ -1,5 +1,9 @@
 #include "engine/renderer/se_particle_system.hpp"
-#include "engine/renderer/se_swap_chain.hpp"
+#include "engine/core/se_logger.hpp"
+#include "engine/vulkan/se_device.hpp"
+#include "engine/renderer/se_pipeline.hpp"
+#include "engine/scene/se_particle_emitter_component.hpp"
+#include "engine/vulkan/se_vk_result.hpp"
 
 #define GLM_FORCE_RADIANS
 #define GLM_FORCE_DEPTH_ZERO_TO_ONE
@@ -9,54 +13,178 @@
 #include <cassert>
 #include <cstring>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 namespace se
 {
-    ParticleSystem::ParticleSystem(SEDevice& device, VkRenderPass renderPass)
-        : seDevice{ device }
+    ParticleBuffer::ParticleBuffer(SEDevice& owner) noexcept : device{&owner} {}
+    ParticleBuffer::~ParticleBuffer() noexcept { reset(); }
+
+    ParticleBuffer::ParticleBuffer(ParticleBuffer&& other) noexcept
+        : device{std::exchange(other.device, nullptr)},
+          buffer{std::exchange(other.buffer, VK_NULL_HANDLE)},
+          memory{std::exchange(other.memory, VK_NULL_HANDLE)},
+          mapped{std::exchange(other.mapped, nullptr)}
     {
-        // Pre-allocate slot arrays
-        emitters.resize(MAX_EMITTERS);
-        forces.resize(MAX_FORCES);
-        emitterSlotFree.resize(MAX_EMITTERS, true);
-        forceSlotFree.resize(MAX_FORCES, true);
+    }
 
-        createParticleSSBO();
-        createEmitterSSBOs();
-        createForceSSBOs();
-        createFrameUBOs();
+    ParticleBuffer& ParticleBuffer::operator=(ParticleBuffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            reset();
+            device = std::exchange(other.device, nullptr);
+            buffer = std::exchange(other.buffer, VK_NULL_HANDLE);
+            memory = std::exchange(other.memory, VK_NULL_HANDLE);
+            mapped = std::exchange(other.mapped, nullptr);
+        }
+        return *this;
+    }
 
-        createDescriptorSetLayouts();
-        createDescriptorSets();
+    void ParticleBuffer::reset() noexcept
+    {
+        if (device != nullptr && device->device() != VK_NULL_HANDLE)
+        {
+            if (mapped != nullptr && memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device->device(), memory);
+            if (buffer != VK_NULL_HANDLE)
+                vkDestroyBuffer(device->device(), buffer, nullptr);
+            if (memory != VK_NULL_HANDLE)
+                vkFreeMemory(device->device(), memory, nullptr);
+        }
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        mapped = nullptr;
+    }
 
-        createComputePipelineLayout();
-        createGraphicsPipelineLayout();
-        createComputePipeline();
-        createGraphicsPipeline(renderPass);
+    void ParticleEmitterComponent::syncTransform(const glm::vec3& worldPos)
+    {
+        if (!isValid()) return;
+        auto& emitter = system->getEmitter(handle);
+        emitter.volume.position = glm::vec4(worldPos, 1.0f);
+    }
+
+    void ParticleEmitterComponent::release()
+    {
+        if (isValid()) system->removeEmitter(handle);
+        handle = INVALID_HANDLE;
+        system = nullptr;
+    }
+
+    void ParticleEmitterComponent::setActive(bool active)
+    {
+        if (!isValid()) return;
+        system->setEmitterActive(handle, active);
+    }
+
+    namespace
+    {
+        struct ScopedStagingBuffer
+        {
+            explicit ScopedStagingBuffer(SEDevice& owner) : device{owner} {}
+            ~ScopedStagingBuffer() noexcept { reset(); }
+
+            ScopedStagingBuffer(const ScopedStagingBuffer&) = delete;
+            ScopedStagingBuffer& operator=(const ScopedStagingBuffer&) = delete;
+            ScopedStagingBuffer(ScopedStagingBuffer&& other) noexcept
+                : device{other.device},
+                  buffer{std::exchange(other.buffer, VK_NULL_HANDLE)},
+                  memory{std::exchange(other.memory, VK_NULL_HANDLE)}
+            {
+            }
+            ScopedStagingBuffer& operator=(ScopedStagingBuffer&&) = delete;
+
+            void reset() noexcept
+            {
+                if (buffer != VK_NULL_HANDLE)
+                    vkDestroyBuffer(device.device(), std::exchange(buffer, VK_NULL_HANDLE), nullptr);
+                if (memory != VK_NULL_HANDLE)
+                    vkFreeMemory(device.device(), std::exchange(memory, VK_NULL_HANDLE), nullptr);
+            }
+
+            SEDevice& device;
+            VkBuffer buffer{VK_NULL_HANDLE};
+            VkDeviceMemory memory{VK_NULL_HANDLE};
+        };
+        static_assert(!std::is_copy_constructible_v<ScopedStagingBuffer>);
+        static_assert(std::is_nothrow_move_constructible_v<ScopedStagingBuffer>);
+        static_assert(!std::is_move_assignable_v<ScopedStagingBuffer>);
+    }
+    ParticleSystem::ParticleSystem(SEDevice& device, VkRenderPass renderPass)
+        : seDevice{ device }, particleSSBO{device}
+    {
+        try
+        {
+            // Pre-allocate slot arrays
+            emitters.resize(MAX_EMITTERS);
+            forces.resize(MAX_FORCES);
+            emitterSlotFree.resize(MAX_EMITTERS, true);
+            forceSlotFree.resize(MAX_FORCES, true);
+
+            createParticleSSBO();
+            createEmitterSSBOs();
+            createForceSSBOs();
+            createFrameUBOs();
+
+            createDescriptorSetLayouts();
+            createDescriptorSets();
+
+            createComputePipelineLayout();
+            createGraphicsPipelineLayout();
+            createComputePipeline();
+            createGraphicsPipeline(renderPass);
+        }
+        catch (...)
+        {
+            destroyOwnedHandles();
+            throw;
+        }
     }
 
     ParticleSystem::~ParticleSystem()
     {
+        destroyOwnedHandles();
+    }
+
+    void ParticleSystem::destroyOwnedHandles() noexcept
+    {
         seComputePipeline.reset();
         seGraphicsPipeline.reset();
-
-        vkDestroyPipelineLayout(seDevice.device(), computePipelineLayout,  nullptr);
-        vkDestroyPipelineLayout(seDevice.device(), graphicsPipelineLayout, nullptr);
-
-        vkDestroyDescriptorSetLayout(seDevice.device(), computeDescriptorSetLayout,  nullptr);
-        vkDestroyDescriptorSetLayout(seDevice.device(), graphicsDescriptorSetLayout, nullptr);
-
-        auto destroyBuffer = [&](ParticleBuffer& b)
+        for (VkDescriptorSet& set : computeDescriptorSets)
         {
-            if (b.mapped)   vkUnmapMemory(seDevice.device(), b.memory);
-            if (b.buffer)   vkDestroyBuffer(seDevice.device(), b.buffer, nullptr);
-            if (b.memory)   vkFreeMemory(seDevice.device(), b.memory, nullptr);
-        };
+            if (set != VK_NULL_HANDLE)
+                seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &set),
+                    "vkFreeDescriptorSets(particle compute)");
+            set = VK_NULL_HANDLE;
+        }
+        computeDescriptorSets.clear();
+        for (VkDescriptorSet& set : graphicsDescriptorSets)
+        {
+            if (set != VK_NULL_HANDLE)
+                seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &set),
+                    "vkFreeDescriptorSets(particle graphics)");
+            set = VK_NULL_HANDLE;
+        }
+        graphicsDescriptorSets.clear();
 
-        destroyBuffer(particleSSBO);
-        for (auto& b : emitterSSBOs) destroyBuffer(b);
-        for (auto& b : forceSSBOs)   destroyBuffer(b);
-        for (auto& b : frameUBOs)    destroyBuffer(b);
+        if (computePipelineLayout != VK_NULL_HANDLE)
+            vkDestroyPipelineLayout(seDevice.device(), computePipelineLayout, nullptr);
+        computePipelineLayout = VK_NULL_HANDLE;
+        if (graphicsPipelineLayout != VK_NULL_HANDLE)
+            vkDestroyPipelineLayout(seDevice.device(), graphicsPipelineLayout, nullptr);
+        graphicsPipelineLayout = VK_NULL_HANDLE;
+        if (computeDescriptorSetLayout != VK_NULL_HANDLE)
+            vkDestroyDescriptorSetLayout(seDevice.device(), computeDescriptorSetLayout, nullptr);
+        computeDescriptorSetLayout = VK_NULL_HANDLE;
+        if (graphicsDescriptorSetLayout != VK_NULL_HANDLE)
+            vkDestroyDescriptorSetLayout(seDevice.device(), graphicsDescriptorSetLayout, nullptr);
+        graphicsDescriptorSetLayout = VK_NULL_HANDLE;
+
+        particleSSBO.reset();
+        emitterSSBOs.clear();
+        forceSSBOs.clear();
+        frameUBOs.clear();
     }
 
     EmitterHandle ParticleSystem::addEmitter(const Emitter& emitter)
@@ -69,6 +197,8 @@ namespace se
                 emitters[i].id      = i;
                 emitters[i].active  = 1;
                 emitterSlotFree[i]  = false;
+
+                log::debug("Particles", "Added emitter %u", i);
 
                 return i;
             }
@@ -402,15 +532,16 @@ namespace se
             particles[i].emitterID  = -1;
         }
 
-        ParticleBuffer staging{};
+        ScopedStagingBuffer staging{seDevice};
         seDevice.createBuffer(bufferSize,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             staging.buffer, staging.memory);
 
-        void* data;
-        vkMapMemory(seDevice.device(), staging.memory, 0, bufferSize, 0, &data);
-        std::memcpy(data, particles.data(), bufferSize);
+        void* data = nullptr;
+        checkVkResult(vkMapMemory(seDevice.device(), staging.memory, 0, bufferSize, 0, &data),
+            "vkMapMemory(particle staging buffer)");
+        std::memcpy(data, particles.data(), static_cast<std::size_t>(bufferSize));
         vkUnmapMemory(seDevice.device(), staging.memory);
 
         seDevice.createBuffer(bufferSize,
@@ -421,64 +552,65 @@ namespace se
             particleSSBO.buffer, particleSSBO.memory);
 
         seDevice.copyBuffer(staging.buffer, particleSSBO.buffer, bufferSize);
-        vkDestroyBuffer(seDevice.device(), staging.buffer, nullptr);
-        vkFreeMemory(seDevice.device(), staging.memory, nullptr);
     }
 
     void ParticleSystem::createEmitterSSBOs()
     {
         VkDeviceSize bufferSize = sizeof(Emitter) * MAX_EMITTERS;
-        size_t frames = SESwapChain::MAX_FRAMES_IN_FLIGHT;
-        emitterSSBOs.resize(frames);
+        size_t frames = MAX_FRAMES_IN_FLIGHT;
+        emitterSSBOs.reserve(frames);
 
         for (size_t i = 0; i < frames; i++)
         {
+            emitterSSBOs.emplace_back(seDevice);
             seDevice.createBuffer(bufferSize,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 emitterSSBOs[i].buffer, emitterSSBOs[i].memory);
 
-            if (vkMapMemory(seDevice.device(), emitterSSBOs[i].memory,
-                            0, bufferSize, 0, &emitterSSBOs[i].mapped) != VK_SUCCESS)
-                throw std::runtime_error("Failed to map emitter SSBO memory!");
+            checkVkResult(vkMapMemory(seDevice.device(), emitterSSBOs[i].memory,
+                            0, bufferSize, 0, &emitterSSBOs[i].mapped),
+                "vkMapMemory(particle emitter buffer)");
         }
     }
 
     void ParticleSystem::createForceSSBOs()
     {
         VkDeviceSize bufferSize = sizeof(Force) * MAX_FORCES;
-        size_t frames = SESwapChain::MAX_FRAMES_IN_FLIGHT;
-        forceSSBOs.resize(frames);
+        size_t frames = MAX_FRAMES_IN_FLIGHT;
+        forceSSBOs.reserve(frames);
 
         for (size_t i = 0; i < frames; i++)
         {
+            forceSSBOs.emplace_back(seDevice);
             seDevice.createBuffer(bufferSize,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 forceSSBOs[i].buffer, forceSSBOs[i].memory);
 
-            if (vkMapMemory(seDevice.device(), forceSSBOs[i].memory,
-                            0, bufferSize, 0, &forceSSBOs[i].mapped) != VK_SUCCESS)
-                throw std::runtime_error("Failed to map force SSBO memory!");
+            checkVkResult(vkMapMemory(seDevice.device(), forceSSBOs[i].memory,
+                            0, bufferSize, 0, &forceSSBOs[i].mapped),
+                "vkMapMemory(particle force buffer)");
         }
     }
 
     void ParticleSystem::createFrameUBOs()
     {
         VkDeviceSize bufferSize = sizeof(ParticleFrameUBO);
-        size_t frames = SESwapChain::MAX_FRAMES_IN_FLIGHT;
-        frameUBOs.resize(frames);
+        size_t frames = MAX_FRAMES_IN_FLIGHT;
+        frameUBOs.reserve(frames);
 
         for (size_t i = 0; i < frames; i++)
         {
+            frameUBOs.emplace_back(seDevice);
             seDevice.createBuffer(bufferSize,
                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 frameUBOs[i].buffer, frameUBOs[i].memory);
 
-            if (vkMapMemory(seDevice.device(), frameUBOs[i].memory,
-                            0, bufferSize, 0, &frameUBOs[i].mapped) != VK_SUCCESS)
-                throw std::runtime_error("Failed to map frame UBO memory!");
+            checkVkResult(vkMapMemory(seDevice.device(), frameUBOs[i].memory,
+                            0, bufferSize, 0, &frameUBOs[i].mapped),
+                "vkMapMemory(particle frame UBO)");
         }
     }
 
@@ -515,9 +647,9 @@ namespace se
         computeLayout.bindingCount = static_cast<uint32_t>(computeBindings.size());
         computeLayout.pBindings    = computeBindings.data();
 
-        if (vkCreateDescriptorSetLayout(seDevice.device(), &computeLayout,
-                                        nullptr, &computeDescriptorSetLayout) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create compute descriptor set layout!");
+        checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &computeLayout,
+                                        nullptr, &computeDescriptorSetLayout),
+            "vkCreateDescriptorSetLayout(particle compute)");
 
         // binding 0 — particle SSBO (r) — vertex shader reads pos/color/size
         VkDescriptorSetLayoutBinding graphicsBinding{};
@@ -531,14 +663,14 @@ namespace se
         graphicsLayout.bindingCount = 1;
         graphicsLayout.pBindings    = &graphicsBinding;
 
-        if (vkCreateDescriptorSetLayout(seDevice.device(), &graphicsLayout,
-                                        nullptr, &graphicsDescriptorSetLayout) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create graphics descriptor set layout!");
+        checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &graphicsLayout,
+                                        nullptr, &graphicsDescriptorSetLayout),
+            "vkCreateDescriptorSetLayout(particle graphics)");
     }
 
     void ParticleSystem::createDescriptorSets()
     {
-        size_t frames = SESwapChain::MAX_FRAMES_IN_FLIGHT;
+        size_t frames = MAX_FRAMES_IN_FLIGHT;
         computeDescriptorSets.resize(frames);
         graphicsDescriptorSets.resize(frames);
 
@@ -550,9 +682,9 @@ namespace se
             allocInfo.descriptorSetCount = 1;
             allocInfo.pSetLayouts        = &computeDescriptorSetLayout;
 
-            if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo,
-                                         &computeDescriptorSets[i]) != VK_SUCCESS)
-                throw std::runtime_error("Failed to allocate compute descriptor sets!");
+            checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo,
+                                         &computeDescriptorSets[i]),
+                "vkAllocateDescriptorSets(particle compute)");
 
             VkDescriptorBufferInfo particleInfo{};
             particleInfo.buffer = particleSSBO.buffer;
@@ -606,9 +738,9 @@ namespace se
             vkUpdateDescriptorSets(seDevice.device(), 4, writes.data(), 0, nullptr);
 
             allocInfo.pSetLayouts = &graphicsDescriptorSetLayout;
-            if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo,
-                                         &graphicsDescriptorSets[i]) != VK_SUCCESS)
-                throw std::runtime_error("Failed to allocate graphics descriptor sets!");
+            checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo,
+                                         &graphicsDescriptorSets[i]),
+                "vkAllocateDescriptorSets(particle graphics)");
 
             VkWriteDescriptorSet graphicsWrite{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
             graphicsWrite.dstSet          = graphicsDescriptorSets[i];
@@ -628,9 +760,9 @@ namespace se
         layoutInfo.setLayoutCount = 1;
         layoutInfo.pSetLayouts    = &computeDescriptorSetLayout;
 
-        if (vkCreatePipelineLayout(seDevice.device(), &layoutInfo,
-                                   nullptr, &computePipelineLayout) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create compute pipeline layout!");
+        checkVkResult(vkCreatePipelineLayout(seDevice.device(), &layoutInfo,
+                                   nullptr, &computePipelineLayout),
+            "vkCreatePipelineLayout(particle compute)");
     }
 
     void ParticleSystem::createGraphicsPipelineLayout()
@@ -647,9 +779,9 @@ namespace se
         layoutInfo.pushConstantRangeCount = 1;
         layoutInfo.pPushConstantRanges    = &pushConstant;
 
-        if (vkCreatePipelineLayout(seDevice.device(), &layoutInfo,
-                                   nullptr, &graphicsPipelineLayout) != VK_SUCCESS)
-            throw std::runtime_error("Failed to create graphics pipeline layout!");
+        checkVkResult(vkCreatePipelineLayout(seDevice.device(), &layoutInfo,
+                                   nullptr, &graphicsPipelineLayout),
+            "vkCreatePipelineLayout(particle graphics)");
     }
 
     void ParticleSystem::createComputePipeline()
@@ -702,6 +834,25 @@ namespace se
         std::memcpy(frameUBOs[frameIndex].mapped, &ubo, sizeof(ubo));
     }
 
+    void ParticleSystem::insertGraphicsToComputeBarrier(VkCommandBuffer commandBuffer)
+    {
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = particleSSBO.buffer;
+        barrier.offset = 0;
+        barrier.size = sizeof(Particle) * MAX_PARTICLES;
+
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 1, &barrier, 0, nullptr);
+    }
+
     void ParticleSystem::insertComputeToGraphicsBarrier(VkCommandBuffer commandBuffer)
     {
         VkBufferMemoryBarrier barrier{};
@@ -725,6 +876,7 @@ namespace se
     void ParticleSystem::update(VkCommandBuffer commandBuffer, int frameIndex,
                                 float deltaTime, float totalTime)
     {
+        insertGraphicsToComputeBarrier(commandBuffer);
         uploadBuffers(frameIndex, deltaTime, totalTime);
 
         seComputePipeline->bindCompute(commandBuffer);

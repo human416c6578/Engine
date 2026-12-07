@@ -1,16 +1,20 @@
 #pragma once
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_swap_chain.hpp"
-#include "engine/core/se_window.hpp"
-#include "engine/renderer/se_offscreen_renderer.hpp"
+#include "engine/renderer/se_frame_context.hpp" // FrameContext is stored and returned by value.
+
+#include <vulkan/vulkan.h>
 
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace se
 {
+    class SEDevice;
+    class SEWindow;
+    class SEOffscreenRenderer;
+    class SESwapChain;
   class SERenderer
   {
   public:
@@ -19,30 +23,35 @@ namespace se
 
     SERenderer(const SERenderer &) = delete;
     SERenderer &operator=(const SERenderer &) = delete;
+    SERenderer(SERenderer&&) = delete;
+    SERenderer& operator=(SERenderer&&) = delete;
 
-    VkRenderPass getSwapChainRenderPass() const { return seSwapChain->getRenderPass(); }
-    float getAspectRatio() const { return seSwapChain->extentAspectRatio(); }
+    VkRenderPass getSwapChainRenderPass() const;
+    uint32_t getSwapChainImageCount() const;
+    float getAspectRatio() const;
     bool isFrameInProgress() const { return isFrameStarted; }
 
     VkCommandBuffer getCurrentCommandBuffer() const
     {
       assert(isFrameStarted && "Cannot get command buffer when frame not in progress");
-      return commandBuffers[seSwapChain->getCurrentFrame()];
+      return activeFrame.commandBuffer;
     }
 
-    int getFrameIndex() const
+    uint32_t getFrameIndex() const
     {
       assert(isFrameStarted && "Cannot get frame index when frame not in progress");
-      return seSwapChain->getCurrentFrame();
+      return activeFrame.frameIndex;
     }
 
-   
     SEOffscreenRenderer* getOffscreenRenderer() { return offscreenRenderer.get(); }
 
-    VkCommandBuffer beginFrame();
-    void endFrame();
-    void beginSwapChainRenderPass(VkCommandBuffer commandBuffer);
-    void endSwapChainRenderPass(VkCommandBuffer commandBuffer);
+    std::optional<FrameContext> beginFrame();
+    void endFrame(const FrameContext& frame);
+    void stopFrameSubmission() noexcept;
+    // Successful device idle required; clears abandoned command references before drain.
+    void discardFrameRecordingAfterIdle() noexcept;
+    void beginSwapChainRenderPass(const FrameContext& frame);
+    void endSwapChainRenderPass(const FrameContext& frame);
 
   private:
     void createCommandBuffers();
@@ -53,10 +62,10 @@ namespace se
     SEDevice &seDevice;
     std::unique_ptr<SESwapChain> seSwapChain;
     std::vector<VkCommandBuffer> commandBuffers;
-
     std::unique_ptr<SEOffscreenRenderer> offscreenRenderer;
 
-    uint32_t currentImageIndex;
+    FrameContext activeFrame{};
     bool isFrameStarted{ false };
+    bool frameSubmissionStopped{ false };
   };
 }

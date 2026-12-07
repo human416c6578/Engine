@@ -1,13 +1,16 @@
 #pragma once
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_pipeline.hpp"
-#include "engine/renderer/se_swap_chain.hpp"
+
+#include "engine/scene/se_particle_emitter_component.hpp" // Particle and force handles are used by value in the public API.
+#include <vulkan/vulkan.h> // Vulkan handles and command types appear in this interface.
+#include <glm/glm.hpp> // Particle and UBO data store GLM values by value.
+
 #include <memory>
 #include <vector>
-#include <glm/glm.hpp>
 
 namespace se
 {
+    class SEDevice;
+    class SEPipeline;
     static constexpr uint32_t MAX_PARTICLES = 1000000;
     static constexpr uint32_t MAX_EMITTERS  = 64;
     static constexpr uint32_t MAX_FORCES    = 32;
@@ -42,12 +45,12 @@ namespace se
 
     struct Force
     {
-        glm::vec4  position;   // world pos (for Point/Vortex)
-        glm::vec4  direction;  // force direction or axis (for Directional/Vortex)
-        float      strength;   // magnitude
-        float      radius;     // influence radius (0 = infinite)
-        float      falloff;    // 0=constant 1=linear 2=quadratic
-        ForceType  type;
+        glm::vec4  position{0.0f}; // world pos (for Point/Vortex)
+        glm::vec4  direction{0.0f}; // force direction or axis (for Directional/Vortex)
+        float      strength{0.0f}; // magnitude
+        float      radius{0.0f}; // influence radius (0 = infinite)
+        float      falloff{0.0f}; // 0=constant 1=linear 2=quadratic
+        ForceType  type{ForceType::Directional};
         uint32_t   active = 1;
         float      padding[3] = {};
     };
@@ -56,12 +59,12 @@ namespace se
     {
         // Identity
         uint32_t  id          = 0;
-        uint32_t  active      = 1;
+        uint32_t  active      = 0;
         float     padding[2]  = {};
 
         SpawnVolume volume{};
 
-        glm::vec4 direction;    // xyz = base emit direction, w = spread (radians)
+        glm::vec4 direction{0.0f}; // xyz = base emit direction, w = spread (radians)
         float     speedMin     = 1.f;
         float     speedMax     = 3.f;
 
@@ -76,7 +79,7 @@ namespace se
 
         uint32_t  forceIndices[8] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u };
         uint32_t  forceCount      = 0;
-        float     padding2[3]     = {};
+        float     padding2[4]     = {};
     };
 
     struct Particle
@@ -101,15 +104,22 @@ namespace se
         float    padding[3];
     };
 
-    using EmitterHandle = uint32_t;
-    using ForceHandle   = uint32_t;
-    static constexpr uint32_t INVALID_HANDLE = ~0u;
-
     struct ParticleBuffer
     {
-        VkBuffer       buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        void*          mapped = nullptr;
+        explicit ParticleBuffer(SEDevice& owner) noexcept;
+        ~ParticleBuffer() noexcept;
+
+        ParticleBuffer(const ParticleBuffer&) = delete;
+        ParticleBuffer& operator=(const ParticleBuffer&) = delete;
+        ParticleBuffer(ParticleBuffer&& other) noexcept;
+        ParticleBuffer& operator=(ParticleBuffer&& other) noexcept;
+
+        void reset() noexcept;
+
+        SEDevice* device{nullptr};
+        VkBuffer buffer{VK_NULL_HANDLE};
+        VkDeviceMemory memory{VK_NULL_HANDLE};
+        void* mapped{nullptr};
     };
 
     class ParticleSystem
@@ -120,6 +130,8 @@ namespace se
 
         ParticleSystem(const ParticleSystem&)            = delete;
         ParticleSystem& operator=(const ParticleSystem&) = delete;
+        ParticleSystem(ParticleSystem&&)                  = delete;
+        ParticleSystem& operator=(ParticleSystem&&)       = delete;
 
         void update(VkCommandBuffer commandBuffer, int frameIndex,
                     float deltaTime, float totalTime);
@@ -161,7 +173,9 @@ namespace se
         void createComputePipeline();
         void createGraphicsPipeline(VkRenderPass renderPass);
         void uploadBuffers(int frameIndex, float deltaTime, float totalTime);
+        void insertGraphicsToComputeBarrier(VkCommandBuffer commandBuffer);
         void insertComputeToGraphicsBarrier(VkCommandBuffer commandBuffer);
+        void destroyOwnedHandles() noexcept;
 
         SEDevice& seDevice;
 

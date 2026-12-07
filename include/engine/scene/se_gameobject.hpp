@@ -1,15 +1,23 @@
 #pragma once
 
-#include "engine/renderer/se_mesh.hpp"
-#include <glm/gtc/matrix_transform.hpp>
+#include "engine/scene/se_particle_emitter_component.hpp" // Stored by value in SEGameObject.
+#include "engine/scripting/se_script_component.hpp" // Inline script lifecycle methods need the complete base type.
+#include "engine/physics/se_collider.hpp"
+#include "engine/physics/se_rigidbody.hpp"
+
+#include <glm/glm.hpp>
 
 #include <memory>
-
-#include "engine/scripting/se_script_component.hpp"
-#include "engine/scripting/se_script_manager.hpp"
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <optional>
 
 namespace se
 {
+    class SEMaterial;
+    class SEMesh;
+
     enum class LightType {
         None = 0,
         Point = 1,
@@ -17,19 +25,12 @@ namespace se
         Spot = 3
     };
 
-
-    //struct alignas(16) Light {
-    //    glm::vec4 position;     // xyz: position, w: int type
-    //    glm::vec4 color;        // xyz: color, w: intensify
-    //    glm::vec4 direction;    // xyz: direction, w: spotAngle 
-    //};
-
     struct alignas(16) Light {
-        glm::vec3 position; 
+        glm::vec3 position;
         alignas(4) LightType type;
-        glm::vec3 color;     
+        glm::vec3 color;
         alignas(4) float intensity;
-        glm::vec3 direction; 
+        glm::vec3 direction;
         alignas(4) float spotAngle;
     };
 
@@ -78,43 +79,41 @@ namespace se
     public:
         using id_t = unsigned int;
 
-        SEGameObject() : id{ currentId++ }, name{ std::string("GameObject_") + std::to_string(currentId) } {}
+        SEGameObject() : id{ 0 }, name{ "GameObject_0" } {}
 
-        SEGameObject(const std::string& name) : id{ currentId++ }, name{ name } {}
+        explicit SEGameObject(const std::string& name) : id{ 0 }, name{ name } {}
+
+        SEGameObject(id_t objId, std::string objName) : id{ objId }, name{ std::move(objName) } {}
 
         static SEGameObject createGameObject()
         {
-            return SEGameObject{ currentId++, std::string("GameObject_") + std::to_string(currentId) };
+            return SEGameObject{ 0, "GameObject_0" };
         }
 
 
         static SEGameObject createGameObject(const std::string& name)
         {
-            if (name.empty())
-                return SEGameObject{ currentId++, std::string("GameObject_") + std::to_string(currentId) };
-            return SEGameObject{ currentId++, name };
+            return SEGameObject{ 0, name.empty() ? "GameObject_0" : name };
         }
 
         template<typename T, typename... Args>
-        void addScript(Args&&... args) {
+        void addScript(ScriptContext &context, Args&&... args) {
             static_assert(std::is_base_of<ScriptComponent, T>::value, "Script must inherit from ScriptComponent");
-            script = std::make_unique<T>(std::forward<Args>(args)...);
-            script->setOwner(this);
-            script->onCreate();
+            setScript(std::make_unique<T>(std::forward<Args>(args)...), context);
         }
 
-        void onUpdate(float dt) {
-            if (script) script->onUpdate(dt);
+        void onUpdate(float dt, ScriptContext &context) {
+            if (script) script->onUpdate(dt, context);
         }
 
         void onDestroy() {
             if (script) script->onDestroy();
         }
 
-        //SEGameObject(const SEGameObject &) = delete;
-        //SEGameObject &operator=(const SEGameObject &) = delete;
-        //SEGameObject(SEGameObject &&) = default;
-        //SEGameObject &operator=(SEGameObject &&) = default;
+        SEGameObject(const SEGameObject &) = delete;
+        SEGameObject &operator=(const SEGameObject &) = delete;
+        SEGameObject(SEGameObject &&) = delete;
+        SEGameObject &operator=(SEGameObject &&) = delete;
 
         id_t getId() { return id; }
         const std::string& getName() const { return name; }
@@ -132,15 +131,64 @@ namespace se
             material = newMaterial;
         }
 
-        const glm::mat4& getTransformMat4() { return transform.mat4(); }
+        const glm::mat4 getTransformMat4() { return transform.mat4(); }
 
         const TransformComponent& getTransform() const { return transform; }
         TransformComponent& getTransform() { return transform; }
 
-
         void setTransform(const TransformComponent newTransform)
         {
             transform = newTransform;
+        }
+
+        SECollider* getCollider() noexcept
+        {
+            return collider ? &*collider : nullptr;
+        }
+
+        const SECollider* getCollider() const noexcept
+        {
+            return collider ? &*collider : nullptr;
+        }
+
+        bool hasCollider() const noexcept
+        {
+            return collider.has_value();
+        }
+
+        void setCollider(const SECollider& value)
+        {
+            collider = value;
+        }
+
+        void removeCollider() noexcept
+        {
+            collider.reset();
+        }
+
+        SERigidbody* getRigidbody() noexcept
+        {
+            return rigidbody ? &*rigidbody : nullptr;
+        }
+
+        const SERigidbody* getRigidbody() const noexcept
+        {
+            return rigidbody ? &*rigidbody : nullptr;
+        }
+
+        bool hasRigidbody() const noexcept
+        {
+            return rigidbody.has_value();
+        }
+
+        void setRigidbody(const SERigidbody& value)
+        {
+            rigidbody = value;
+        }
+
+        void removeRigidbody() noexcept
+        {
+            rigidbody.reset();
         }
 
         const Light& getLight() const { return light; }
@@ -155,12 +203,12 @@ namespace se
             return light.type != LightType::None;
         }
 
-		void setScript(std::unique_ptr<ScriptComponent> newScript)
+		void setScript(std::unique_ptr<ScriptComponent> newScript, ScriptContext &context)
 		{
 			script = std::move(newScript);
 			if (script) {
 				script->setOwner(this);
-				script->onCreate();
+				script->onCreate(context);
 			}
 		}
 
@@ -168,14 +216,15 @@ namespace se
 			return script;
 		}
 
+	    const ParticleEmitterComponent& getParticleEmitter() const { return particleEmitter; }
+        ParticleEmitterComponent& getParticleEmitter() { return particleEmitter; }
+        void setParticleEmitter(const ParticleEmitterComponent& comp) { particleEmitter = comp; }
+        bool hasParticleEmitter() const { return particleEmitter.isValid(); }
+
+
         id_t id;
 
     private:
-        static id_t currentId;
-
-        SEGameObject(id_t objId, std::string objName) : id{ objId }, name{ objName } {}
-
-        
         std::string name;
 
         std::shared_ptr<SEMesh> mesh{};
@@ -184,5 +233,10 @@ namespace se
         TransformComponent transform{};
 
         std::unique_ptr<ScriptComponent> script{nullptr};
+        ParticleEmitterComponent particleEmitter{};
+
+        std::optional<SECollider> collider;
+        std::optional<SERigidbody> rigidbody;
+
     };
 }

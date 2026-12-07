@@ -1,4 +1,5 @@
 #include "engine/scene/se_gameobject_handle.hpp"
+#include "engine/core/se_logger.hpp"
 #include "engine/scene/se_scene.hpp"
 
 namespace se {
@@ -10,7 +11,7 @@ namespace se {
 
     void GameObjectHandle::destroy() const {
         if (!scene) {
-            std::cerr << "[GameObjectHandle] Tried to destroy object, but scene is null!\n";
+            log::warn("GameObjectHandle", "Tried to destroy object, but scene is null!");
             return;
         }
         scene->destroyGameObject(id);

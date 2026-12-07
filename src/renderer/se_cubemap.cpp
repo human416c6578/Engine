@@ -1,4 +1,11 @@
 #include "engine/renderer/se_cubemap.hpp"
+#include "engine/core/se_logger.hpp"
+#include "engine/vulkan/se_device.hpp"
+#include "engine/renderer/se_renderer.hpp"
+#include "engine/renderer/se_hdr_to_cubemap.h"
+#include "engine/renderer/se_submesh.hpp"
+#include "engine/renderer/se_offscreen_renderer.hpp"
+#include "engine/vulkan/se_vk_result.hpp"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "third_party/stb/stb_image_write.h"
@@ -10,6 +17,8 @@ namespace se
 	SECubemap::SECubemap(SEDevice& device, SERenderer& renderer, const std::string& path)
 		: seDevice{ device }, seRenderer{ renderer }
 	{
+		try
+		{
 		se::SESubMesh::Builder builder = createCubeModel({ 0, 0, 0 });
 		cubeMesh = std::make_unique<se::SESubMesh>(seDevice, builder);
 
@@ -32,8 +41,42 @@ namespace se
 		createDescriptorSetLayout();
 		createDescriptorSets();
 		createPipelineLayout();
-		createPipeline(renderer.getSwapChainRenderPass(), "shaders/backgroundVert.spv", "shaders/backgroundFrag.spv");
-		
+		createPipeline(renderer.getOffscreenRenderer()->getRenderPass(), "shaders/backgroundVert.spv", "shaders/backgroundFrag.spv");
+		}
+		catch (...)
+		{
+			destroyOwnedHandles();
+			throw;
+		}
+	}
+
+	SECubemap::~SECubemap()
+	{
+		destroyOwnedHandles();
+	}
+
+	void SECubemap::destroyOwnedHandles() noexcept
+	{
+		for (auto& descriptorSet : descriptorSets)
+		{
+			if (descriptorSet != VK_NULL_HANDLE)
+			{
+				seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSet),
+					"vkFreeDescriptorSets(SECubemap)");
+				descriptorSet = VK_NULL_HANDLE;
+			}
+		}
+		sePipeline.reset();
+		if (pipelineLayout != VK_NULL_HANDLE)
+		{
+			vkDestroyPipelineLayout(seDevice.device(), pipelineLayout, nullptr);
+			pipelineLayout = VK_NULL_HANDLE;
+		}
+		if (descriptorSetLayout != VK_NULL_HANDLE)
+		{
+			vkDestroyDescriptorSetLayout(seDevice.device(), descriptorSetLayout, nullptr);
+			descriptorSetLayout = VK_NULL_HANDLE;
+		}
 	}
 
 	void SECubemap::createPipelineLayout()
@@ -44,11 +87,8 @@ namespace se
 		pipelineLayoutInfo.pSetLayouts = &descriptorSetLayout;
 		pipelineLayoutInfo.pushConstantRangeCount = 0;
 
-		if (vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout) !=
-			VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to create pipeline layout!");
-		}
+		checkVkResult(vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout),
+			"vkCreatePipelineLayout(cubemap)");
 	}
 
 	void SECubemap::createPipeline(VkRenderPass renderPass, const std::string vertPath, const std::string fragPath)
@@ -58,7 +98,7 @@ namespace se
 		VkPipelineDepthStencilStateCreateInfo depthStencil{};
 		depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
 		depthStencil.depthTestEnable = VK_TRUE;
-		depthStencil.depthWriteEnable = VK_TRUE;
+		depthStencil.depthWriteEnable = VK_FALSE;
 		depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 		depthStencil.depthBoundsTestEnable = VK_FALSE;
 		depthStencil.stencilTestEnable = VK_FALSE;
@@ -84,10 +124,11 @@ namespace se
 		allocInfo.descriptorSetCount = 1;
 		allocInfo.pSetLayouts = &descriptorSetLayout;
 
-		if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSet) != VK_SUCCESS)
+		const auto uniformBuffers = seDevice.getUniformBuffers();
+		for (uint32_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
 		{
-			throw std::runtime_error("failed to allocate descriptor sets!");
-		}
+		checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSets[i]),
+			"vkAllocateDescriptorSets(cubemap)");
 
 		// Descriptor writes array
 		std::vector<VkWriteDescriptorSet> descriptorWrites(2);
@@ -96,9 +137,8 @@ namespace se
 		// glm::mat4 view;
 		// glm::mat4 proj;
 		// glm::vec3 cameraPos;
-		std::vector<VkBuffer> uniformBuffers = seDevice.getUniformBuffers();
 		VkDescriptorBufferInfo bufferInfo{};
-		bufferInfo.buffer = uniformBuffers[0];
+		bufferInfo.buffer = uniformBuffers[i];
 		bufferInfo.offset = 0;
 		bufferInfo.range = sizeof(UniformBufferObject);
 
@@ -111,7 +151,7 @@ namespace se
 
 		// Uniform buffer write
 		descriptorWrites[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		descriptorWrites[0].dstSet = descriptorSet;
+		descriptorWrites[0].dstSet = descriptorSets[i];
 		descriptorWrites[0].dstBinding = 0;
 		descriptorWrites[0].dstArrayElement = 0;
 		descriptorWrites[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -120,7 +160,7 @@ namespace se
 
 		// Cubemap texture write
 		descriptorWrites[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-		descriptorWrites[1].dstSet = descriptorSet;
+		descriptorWrites[1].dstSet = descriptorSets[i];
 		descriptorWrites[1].dstBinding = 1;
 		descriptorWrites[1].dstArrayElement = 0;
 		descriptorWrites[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -129,6 +169,7 @@ namespace se
 
 		// Update only the descriptors that are written (ignoring empty ones)
 		vkUpdateDescriptorSets(seDevice.device(), static_cast<uint32_t>(descriptorWrites.size()), descriptorWrites.data(), 0, nullptr);
+		}
 	}
 
 	void SECubemap::createDescriptorSetLayout()
@@ -160,16 +201,14 @@ namespace se
 		layoutInfo.pBindings = bindings.data();
 
 		// Create the descriptor set layout
-		if (vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS)
-		{
-			throw std::runtime_error("failed to create descriptor set layout!");
-		}
+		checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &descriptorSetLayout),
+			"vkCreateDescriptorSetLayout(cubemap)");
 	}
 
 
-	void SECubemap::draw(VkCommandBuffer commandBuffer)
+	void SECubemap::draw(VkCommandBuffer commandBuffer, uint32_t frameIndex)
 	{
-		bind(commandBuffer);
+		bind(commandBuffer, frameIndex);
 		cubeMesh->bind(commandBuffer);
 		cubeMesh->draw(commandBuffer);
 	}
@@ -192,9 +231,8 @@ namespace se
 		bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-		if (vkCreateBuffer(device, &bufferInfo, nullptr, &stagingBuffer) != VK_SUCCESS) {
-			throw std::runtime_error("Failed to create staging buffer!");
-		}
+		checkVkResult(vkCreateBuffer(device, &bufferInfo, nullptr, &stagingBuffer),
+			"vkCreateBuffer(cubemap staging)");
 
 		// Memory Requirements
 		VkMemoryRequirements memRequirements;
@@ -212,7 +250,8 @@ namespace se
 		}
 
 		// Bind the buffer memory
-		vkBindBufferMemory(device, stagingBuffer, stagingBufferMemory, 0);
+		checkVkResult(vkBindBufferMemory(device, stagingBuffer, stagingBufferMemory, 0),
+			"vkBindBufferMemory(cubemap staging)");
 
 		// 2. Copy Image from GPU to Staging Buffer
 		VkCommandBuffer commandBuffer = seDevice.beginSingleTimeCommands();
@@ -298,7 +337,7 @@ namespace se
 			throw std::runtime_error("Failed to save image!");
 		}
 
-		std::cout << "Image saved to " << filename << std::endl;
+		log::info("Cubemap", "Image saved to %s", filename.c_str());
 
 		// 6. Cleanup Resources
 		vkDestroyBuffer(device, stagingBuffer, nullptr);

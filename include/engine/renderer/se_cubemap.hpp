@@ -1,37 +1,45 @@
 #pragma once
+#include <vulkan/vulkan.h> // Vulkan handle types appear in this interface.
+#include <glm/glm.hpp> // glm::vec3 is passed by value.
+#include <array>
+#include "engine/core/se_frame_config.hpp"
+#include <memory>
+#include <string>
+#include "engine/renderer/se_pipeline.hpp" // bind() invokes SEPipeline inline.
+#include "engine/renderer/se_cubemap_diffuse.h" // Inline getters call SECubemapDiffuse.
+#include "engine/renderer/se_cubemap_specular.h" // Inline getters call SECubemapSpecular.
+#include "engine/renderer/se_cubemap_brdf.h" // Inline getters call SECubemapBRDF.
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_renderer.hpp"
-#include "engine/renderer/se_hdr_to_cubemap.h"
-#include "engine/renderer/se_cubemap_diffuse.h"
-#include "engine/renderer/se_cubemap_specular.h"
-#include "engine/renderer/se_cubemap_brdf.h"
+
 
 
 // std
-#include <memory>
-#include <vector>
 
 namespace se
 {
+	class SEDevice;
+	class SERenderer;
+	class SEHdrToCubemap;
+	class SESubMesh;
+	class SETexture;
+	struct SubMeshBuilder;
 	class SECubemap
 	{
 	public:
 
 		SECubemap(SEDevice& device, SERenderer& renderPass, const std::string& textureFilepath);
 
-		~SECubemap()
-		{
-
-		}
+		~SECubemap();
 
 		SECubemap(const SECubemap&) = delete;
 		SECubemap& operator=(const SECubemap&) = delete;
+		SECubemap(SECubemap&&) = delete;
+		SECubemap& operator=(SECubemap&&) = delete;
 		
-		void render(VkCommandBuffer commandBuffer)
+		void render(VkCommandBuffer commandBuffer, uint32_t frameIndex)
 		{
-			bind(commandBuffer);
-			draw(commandBuffer);
+			bind(commandBuffer, frameIndex);
+			draw(commandBuffer, frameIndex);
 		}
 
 		void saveImageToFile(const std::string& filename, VkImage colorImage, uint32_t width, uint32_t height);
@@ -52,8 +60,9 @@ namespace se
 		void createPipeline(VkRenderPass renderPass, const std::string vertPath, const std::string fragPath);
 		void createDescriptorSets();
 		void createDescriptorSetLayout();
+		void destroyOwnedHandles() noexcept;
 
-		void bind(VkCommandBuffer commandBuffer)
+		void bind(VkCommandBuffer commandBuffer, uint32_t frameIndex)
 		{
 			sePipeline->bind(commandBuffer);
 
@@ -63,22 +72,22 @@ namespace se
 				pipelineLayout,
 				0,
 				1,
-				&descriptorSet,
+				&descriptorSets[frameIndex],
 				0,
 				nullptr);
 		}
 
-		void draw(VkCommandBuffer commandBuffer);
+		void draw(VkCommandBuffer commandBuffer, uint32_t frameIndex);
 
-		se::SESubMesh::Builder createCubeModel(glm::vec3 offset);
+		SubMeshBuilder createCubeModel(glm::vec3 offset);
 
 		SEDevice& seDevice;
 		SERenderer& seRenderer;
-		VkDescriptorSet descriptorSet;
-		VkDescriptorSetLayout descriptorSetLayout;
+		std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> descriptorSets{};
+		VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
 
 		std::unique_ptr<SEPipeline> sePipeline;
-		VkPipelineLayout pipelineLayout;
+		VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
 
 		std::unique_ptr<SEHdrToCubemap> seCubemapConverter;
 		std::unique_ptr<SECubemapSpecular> seSpecular;

@@ -1,20 +1,31 @@
 #pragma once
+#include <vulkan/vulkan.h> // Vulkan handle types appear in this interface.
+#include <glm/glm.hpp> // glm::vec3 is passed by value.
+#include <memory>
+#include <string>
+#include "engine/renderer/se_pipeline.hpp" // bind() invokes SEPipeline inline.
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_renderer.hpp"
-#include "engine/renderer/se_pipeline.hpp"
-#include "engine/renderer/se_submesh.hpp"
+
 
 namespace se
 {
+	class SEDevice;
+	class SERenderer;
+	class SESubMesh;
+	class SETexture;
+	struct SubMeshBuilder;
+
 	class SECubemapSpecular
 	{
 	public:
 		SECubemapSpecular(SEDevice& device, SERenderer& renderer, VkImageView cubemapView, VkSampler cubemapSampler);
 
-		~SECubemapSpecular()
-		{
-		}
+		~SECubemapSpecular();
+
+		SECubemapSpecular(const SECubemapSpecular &) = delete;
+		SECubemapSpecular &operator=(const SECubemapSpecular &) = delete;
+		SECubemapSpecular(SECubemapSpecular &&) = delete;
+		SECubemapSpecular &operator=(SECubemapSpecular &&) = delete;
 
 		VkSampler getSampler() { return irradianceSampler; }
 		VkImage getImage() { return irradianceImage; }
@@ -51,26 +62,27 @@ namespace se
 
 		void createSampler();
 		void cleanup();
+		void destroyOwnedHandles() noexcept;
 
-		se::SESubMesh::Builder createCubeModel(glm::vec3 offset);
+		SubMeshBuilder createCubeModel(glm::vec3 offset);
 
 		SEDevice& seDevice;
 		SERenderer& seRenderer;
 
-		VkDescriptorSet descriptorSet;
-		VkDescriptorSetLayout descriptorSetLayout;
+		VkDescriptorSet descriptorSet{VK_NULL_HANDLE};
+		VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE};
 		std::unique_ptr<SEPipeline> sePipeline;
-		VkPipelineLayout pipelineLayout;
+		VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
 
-		VkImage irradianceImage;
-		VkImageView irradianceImageView;
-		VkDeviceMemory irradianceImageMemory;
-		VkSampler irradianceSampler;
+		VkImage irradianceImage{VK_NULL_HANDLE};
+		VkImageView irradianceImageView{VK_NULL_HANDLE};
+		VkDeviceMemory irradianceImageMemory{VK_NULL_HANDLE};
+		VkSampler irradianceSampler{VK_NULL_HANDLE};
 
-		VkImageView cubeMapImageView;
-		VkSampler cubeMapSampler;
+		VkImageView cubeMapImageView{VK_NULL_HANDLE}; // borrowed from the HDR converter
+		VkSampler cubeMapSampler{VK_NULL_HANDLE}; // borrowed from the HDR converter
 
-		std::unique_ptr<se::SESubMesh> cubeMesh;
+		std::unique_ptr<SESubMesh> cubeMesh;
 
 		unsigned int maxMipLevels = 8;
 	};

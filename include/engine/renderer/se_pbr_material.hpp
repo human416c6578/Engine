@@ -1,16 +1,24 @@
 #pragma once
 
-#include "engine/core/se_device.hpp"
-#include "engine/renderer/se_pipeline.hpp"
-#include "engine/renderer/se_texture.hpp"
-#include "engine/renderer/se_material_base.hpp"
+#include "engine/core/se_frame_config.hpp"
+#include "engine/resources/se_resource.hpp" // SEMaterial derives from Resource.
+#include "engine/renderer/se_material_base.hpp" // SEMaterial derives from SEMaterialBase.
+#include <vulkan/vulkan.h> // Vulkan handles are part of the public API.
+#include <glm/glm.hpp> // Material flags and push constants use GLM values by value.
 
-// std
+#include <algorithm>
+#include <array>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace se
 {
+    class SEDevice;
+    class SETexture;
+    struct DeferredDisposal;
+
 	struct SimplePushConstantData
 	{
 		glm::mat4 transform{1.f};
@@ -37,8 +45,8 @@ namespace se
 			alignas(4) float ao;
 			alignas(4) float heightScale;
 
-			alignas(4) float idk1;
-			alignas(4) float idk2;
+			alignas(4) float uvScaleX;
+			alignas(4) float uvScaleY;
 
 			// Padding to make the structure size a multiple of 16 bytes (4 padding bytes)
 			//alignas(4) int padding; // 4 bytes padding
@@ -61,12 +69,12 @@ namespace se
 					std::optional<std::shared_ptr<SETexture>> aoTexture = std::nullopt,
 					std::optional<std::shared_ptr<SETexture>> heightTexture = std::nullopt);
 
-		~SEMaterial()
-		{
-		}
+		~SEMaterial();
 
 		SEMaterial(const SEMaterial &) = delete;
 		SEMaterial &operator=(const SEMaterial &) = delete;
+		SEMaterial(SEMaterial &&) = delete;
+		SEMaterial &operator=(SEMaterial &&) = delete;
 
 		void bind(VkCommandBuffer commandBuffer, int frameIndex) override
 		{
@@ -127,6 +135,11 @@ namespace se
 		float getHeightScale() const
 		{
 			return flags.heightScale;
+		}
+		
+		glm::vec2 getUVScale() const
+		{
+			return glm::vec2(flags.uvScaleX, flags.uvScaleY);
 		}
 
 		std::shared_ptr<SETexture> getDiffuseTexture() const
@@ -231,6 +244,13 @@ namespace se
 			std::fill(needUpdate.begin(), needUpdate.end(), true);
 		}
 
+		void setUVScale(glm::vec2 uvScale)
+		{
+			flags.uvScaleX = uvScale.x;
+			flags.uvScaleY = uvScale.y;
+			std::fill(needUpdate.begin(), needUpdate.end(), true);
+		}
+
 		void update(int frameIndex)
 		{
 			if (needUpdate[frameIndex])
@@ -245,21 +265,24 @@ namespace se
 		void createDescriptorSets();
 
 		void updateDescriptorSet(size_t frameIndex);
+		void destroyOwnedHandles() noexcept;
 
 		std::vector<bool> needUpdate;
 
 
 		SEDevice &seDevice;
-		VkPipeline pipeline;
-		VkPipelineLayout pipelineLayout;
-		VkDescriptorSetLayout descriptorSetLayout;
+		std::unique_ptr<DeferredDisposal> disposalRecord;
+		VkPipeline pipeline{VK_NULL_HANDLE}; // borrowed from MaterialSystem
+		VkPipelineLayout pipelineLayout{VK_NULL_HANDLE}; // borrowed from PBR
+		VkDescriptorSetLayout descriptorSetLayout{VK_NULL_HANDLE}; // borrowed from MaterialSystem
 		std::vector<VkDescriptorSet> descriptorSets;
 
 		MaterialFlags flags{};
 
-		VkBuffer matBuffer;
-		VkDeviceMemory matBufferMemory;
-		void *matBufferMapped;
+		// Descriptor set i and its dirty update exclusively use material buffer i.
+		std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> matBuffers{};
+		std::array<VkDeviceMemory, MAX_FRAMES_IN_FLIGHT> matBufferMemories{};
+		std::array<void*, MAX_FRAMES_IN_FLIGHT> matBuffersMapped{};
 
 		std::shared_ptr<se::SETexture> dummyTexture;
 

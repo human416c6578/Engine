@@ -1,10 +1,8 @@
 #pragma once
 
-#include "engine/core/se_camera.hpp"
-#include "engine/core/se_device.hpp"
-#include "engine/scene/se_gameobject.hpp"
-#include "engine/renderer/se_cubemap.hpp"
-#include "engine/renderer/se_pipeline.hpp"
+#include "engine/core/se_camera.hpp" // Light is embedded by value in LightUBO.
+#include "engine/renderer/se_pipeline.hpp" // PBR invokes SEPipeline in inline methods.
+#include <vulkan/vulkan.h> // Vulkan handle types appear in this interface.
 
 // std
 #include <memory>
@@ -13,6 +11,10 @@
 
 namespace se
 {
+    class SEDevice;
+    class SEGameObject;
+    class SECubemap;
+
 	constexpr int MAX_LIGHTS = 100;
 
     struct alignas(16) LightUBO {
@@ -22,9 +24,20 @@ namespace se
     };
 
     struct Buffer {
-        VkBuffer buffer;
-        VkDeviceMemory memory;
-        void* mapped;
+        explicit Buffer(SEDevice& owner) noexcept;
+        ~Buffer() noexcept;
+
+        Buffer(const Buffer&) = delete;
+        Buffer& operator=(const Buffer&) = delete;
+        Buffer(Buffer&& other) noexcept;
+        Buffer& operator=(Buffer&& other) noexcept;
+
+        void reset() noexcept;
+
+        SEDevice* device{nullptr};
+        VkBuffer buffer{VK_NULL_HANDLE};
+        VkDeviceMemory memory{VK_NULL_HANDLE};
+        void* mapped{nullptr};
     };
 
     class PBR
@@ -36,13 +49,15 @@ namespace se
 
         PBR(const PBR&) = delete;
         PBR& operator=(const PBR&) = delete;
+        PBR(PBR&&) = delete;
+        PBR& operator=(PBR&&) = delete;
 
         VkDescriptorSetLayout getMaterialDescriptorSetLayout() { return materialDescriptorSetLayout; }
 		VkPipelineLayout getPipelineLayout() { return pipelineLayout; }
         VkPipeline getPipeline() { return sePipeline->getPipeline(); }
 
         void renderGameObjects(VkCommandBuffer commandBuffer, const std::list<std::unique_ptr<se::SEGameObject>>& gameObjects, int frameIndex);
-        void renderCubeMap(VkCommandBuffer commandBuffer);
+        void renderCubeMap(VkCommandBuffer commandBuffer, uint32_t frameIndex);
 
     private:
         void createPipelineLayout();
@@ -51,12 +66,13 @@ namespace se
 
         void updateDescriptorSet(size_t frameIndex);
 
-        void updateLightsBuffer(int frameIndex, std::vector<Light> lights);
+        void updateLightsBuffer(int frameIndex, const std::vector<Light>& lights);
 
         void createGlobalDescriptorSetLayout();
         void createMaterialDescriptorSetLayout();
 
         void createUniformBuffer();
+        void destroyOwnedHandles() noexcept;
 
         void bind(VkCommandBuffer commandBuffer, int frameIndex)
         {
@@ -76,11 +92,11 @@ namespace se
         SEDevice& seDevice;
         SECubemap& seCubemap;
         std::vector<VkDescriptorSet> descriptorSets;
-        VkDescriptorSetLayout globalDescriptorSetLayout;
-        VkDescriptorSetLayout materialDescriptorSetLayout;
+        VkDescriptorSetLayout globalDescriptorSetLayout{VK_NULL_HANDLE};
+        VkDescriptorSetLayout materialDescriptorSetLayout{VK_NULL_HANDLE};
 
         std::unique_ptr<SEPipeline> sePipeline;
-        VkPipelineLayout pipelineLayout;
+        VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
 
 		std::vector<Buffer> lightBuffers;
         std::vector<bool> needUpdate;

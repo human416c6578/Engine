@@ -1,4 +1,14 @@
 #include "engine/renderer/se_pbr.hpp"
+#include "engine/core/se_logger.hpp"
+#include "engine/renderer/se_mesh.hpp"
+#include "engine/vulkan/se_device.hpp"
+#include "engine/renderer/se_cubemap.hpp"
+#include "engine/scene/se_gameobject.hpp"
+#include "engine/renderer/se_pipeline.hpp"
+#include "engine/renderer/se_texture.hpp"
+#include "engine/renderer/se_pbr_material.hpp"
+#include <cstring>
+#include "engine/vulkan/se_vk_result.hpp"
 
 // libs
 #define GLM_FORCE_RADIANS
@@ -10,25 +20,97 @@
 #include <array>
 #include <cassert>
 #include <stdexcept>
+#include <utility>
 
 namespace se
 {
+    Buffer::Buffer(SEDevice& owner) noexcept : device{&owner} {}
+    Buffer::~Buffer() noexcept { reset(); }
+
+    Buffer::Buffer(Buffer&& other) noexcept
+        : device{std::exchange(other.device, nullptr)},
+          buffer{std::exchange(other.buffer, VK_NULL_HANDLE)},
+          memory{std::exchange(other.memory, VK_NULL_HANDLE)},
+          mapped{std::exchange(other.mapped, nullptr)}
+    {
+    }
+
+    Buffer& Buffer::operator=(Buffer&& other) noexcept
+    {
+        if (this != &other)
+        {
+            reset();
+            device = std::exchange(other.device, nullptr);
+            buffer = std::exchange(other.buffer, VK_NULL_HANDLE);
+            memory = std::exchange(other.memory, VK_NULL_HANDLE);
+            mapped = std::exchange(other.mapped, nullptr);
+        }
+        return *this;
+    }
+
+    void Buffer::reset() noexcept
+    {
+        if (device != nullptr && device->device() != VK_NULL_HANDLE)
+        {
+            if (mapped != nullptr && memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device->device(), memory);
+            if (buffer != VK_NULL_HANDLE)
+                vkDestroyBuffer(device->device(), buffer, nullptr);
+            if (memory != VK_NULL_HANDLE)
+                vkFreeMemory(device->device(), memory, nullptr);
+        }
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+        mapped = nullptr;
+    }
+
     PBR::PBR(SEDevice& device, VkRenderPass renderPass, SECubemap& cubemap)
         : seDevice{ device }, seCubemap{ cubemap }
     {
-        createGlobalDescriptorSetLayout();
-        createMaterialDescriptorSetLayout();
-        createUniformBuffer();
-        createDescriptorSets();
-        createPipelineLayout();
-        createPipeline(renderPass);
+        try
+        {
+            createGlobalDescriptorSetLayout();
+            createMaterialDescriptorSetLayout();
+            createUniformBuffer();
+            createDescriptorSets();
+            createPipelineLayout();
+            createPipeline(renderPass);
+        }
+        catch (...)
+        {
+            destroyOwnedHandles();
+            throw;
+        }
     }
 
     PBR::~PBR()
     {
-        vkDestroyDescriptorSetLayout(seDevice.device(), globalDescriptorSetLayout, nullptr);
-        vkDestroyDescriptorSetLayout(seDevice.device(), materialDescriptorSetLayout, nullptr);
-        vkDestroyPipelineLayout(seDevice.device(), pipelineLayout, nullptr);
+        destroyOwnedHandles();
+    }
+
+    void PBR::destroyOwnedHandles() noexcept
+    {
+        sePipeline.reset();
+        for (VkDescriptorSet& descriptorSet : descriptorSets)
+        {
+            if (descriptorSet != VK_NULL_HANDLE)
+                seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSet),
+                    "vkFreeDescriptorSets(PBR)");
+            descriptorSet = VK_NULL_HANDLE;
+        }
+        descriptorSets.clear();
+
+        lightBuffers.clear();
+
+        if (pipelineLayout != VK_NULL_HANDLE)
+            vkDestroyPipelineLayout(seDevice.device(), pipelineLayout, nullptr);
+        pipelineLayout = VK_NULL_HANDLE;
+        if (materialDescriptorSetLayout != VK_NULL_HANDLE)
+            vkDestroyDescriptorSetLayout(seDevice.device(), materialDescriptorSetLayout, nullptr);
+        materialDescriptorSetLayout = VK_NULL_HANDLE;
+        if (globalDescriptorSetLayout != VK_NULL_HANDLE)
+            vkDestroyDescriptorSetLayout(seDevice.device(), globalDescriptorSetLayout, nullptr);
+        globalDescriptorSetLayout = VK_NULL_HANDLE;
     }
 
     void PBR::createPipelineLayout()
@@ -49,11 +131,7 @@ namespace se
         pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
         pipelineLayoutInfo.pushConstantRangeCount = 1;
         pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
-        if (vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout) !=
-            VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to create pipeline layout!");
-        }
+        checkVkResult(vkCreatePipelineLayout(seDevice.device(), &pipelineLayoutInfo, nullptr, &pipelineLayout), "vkCreatePipelineLayout");
     }
 
     void PBR::createPipeline(VkRenderPass renderPass)
@@ -117,10 +195,7 @@ namespace se
         layoutInfo.pBindings = bindings.data();
 
         // Create the descriptor set layout
-        if (vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &globalDescriptorSetLayout) != VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to create descriptor set layout!");
-        }
+        checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &globalDescriptorSetLayout), "vkCreateDescriptorSetLayout");
     }
 
     void PBR::createMaterialDescriptorSetLayout()
@@ -201,21 +276,19 @@ namespace se
         layoutInfo.pBindings = bindings.data();
 
         // Create the descriptor set layout
-        if (vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &materialDescriptorSetLayout) != VK_SUCCESS)
-        {
-            throw std::runtime_error("failed to create descriptor set layout!");
-        }
+        checkVkResult(vkCreateDescriptorSetLayout(seDevice.device(), &layoutInfo, nullptr, &materialDescriptorSetLayout), "vkCreateDescriptorSetLayout");
     }
 
     void PBR::createUniformBuffer()
     {
         VkDeviceSize bufferSize = sizeof(se::LightUBO);
 
-        size_t framesInFlight = SESwapChain::MAX_FRAMES_IN_FLIGHT;
-        lightBuffers.resize(framesInFlight);
+        size_t framesInFlight = MAX_FRAMES_IN_FLIGHT;
+        lightBuffers.reserve(framesInFlight);
 
         for (size_t i = 0; i < framesInFlight; i++)
         {
+            lightBuffers.emplace_back(seDevice);
             seDevice.createBuffer(
                 bufferSize,
                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
@@ -223,18 +296,15 @@ namespace se
                 lightBuffers[i].buffer,
                 lightBuffers[i].memory);
 
-            VkResult result = vkMapMemory(seDevice.device(), lightBuffers[i].memory, 0, bufferSize, 0, &lightBuffers[i].mapped);
-            if (result != VK_SUCCESS)
-            {
-                throw std::runtime_error("Failed to map uniform buffer memory!");
-            }
+            checkVkResult(vkMapMemory(seDevice.device(), lightBuffers[i].memory, 0, bufferSize, 0, &lightBuffers[i].mapped),
+                "vkMapMemory(PBR light buffer)");
 
         }
     }
 
     void PBR::createDescriptorSets()
     {
-        size_t framesInFlight = SESwapChain::MAX_FRAMES_IN_FLIGHT;
+        size_t framesInFlight = MAX_FRAMES_IN_FLIGHT;
         descriptorSets.resize(framesInFlight);
         needUpdate.resize(framesInFlight, false);
 
@@ -242,7 +312,8 @@ namespace se
         {
             if (descriptorSets[i] != VK_NULL_HANDLE)
             {
-                vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSets[i]);
+                seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSets[i]),
+                    "vkFreeDescriptorSets(PBR frame)");
             }
 
             VkDescriptorSetAllocateInfo allocInfo{};
@@ -251,10 +322,7 @@ namespace se
             allocInfo.descriptorSetCount = 1;
             allocInfo.pSetLayouts = &globalDescriptorSetLayout;
 
-            if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSets[i]) != VK_SUCCESS)
-            {
-                throw std::runtime_error("failed to allocate descriptor sets!");
-            }
+            checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSets[i]), "vkAllocateDescriptorSets");
 
             updateDescriptorSet(i);
         }
@@ -327,12 +395,23 @@ namespace se
         vkUpdateDescriptorSets(seDevice.device(), static_cast<uint32_t>(descriptorWrites.size()), descriptorWrites.data(), 0, nullptr);
     }
     
-    void PBR::updateLightsBuffer(int frameIndex, std::vector<Light> lights) {
+    void PBR::updateLightsBuffer(int frameIndex, const std::vector<Light>& lights)
+    {
         if (!needUpdate[frameIndex]) return;
 
         LightUBO ubo{};
-        ubo.lightCount = static_cast<int>(lights.size());
-        memcpy(ubo.lights, lights.data(), sizeof(Light) * lights.size());
+
+        constexpr size_t capacity = std::size(ubo.lights);
+        const size_t count = std::min(lights.size(), capacity);
+
+        if (lights.size() > capacity) {
+            log::warn("PBR", "Too many lights: %zu (max %zu), extra lights ignored",
+                        lights.size(), capacity);
+        }
+
+        ubo.lightCount = static_cast<int>(count);
+        if (count > 0)
+            memcpy(ubo.lights, lights.data(), count * sizeof(Light));
 
         memcpy(lightBuffers[frameIndex].mapped, &ubo, sizeof(LightUBO));
 
@@ -375,9 +454,9 @@ namespace se
         }
     }
 
-    void PBR::renderCubeMap(VkCommandBuffer commandBuffer)
+    void PBR::renderCubeMap(VkCommandBuffer commandBuffer, uint32_t frameIndex)
     {
-        seCubemap.render(commandBuffer);
+        seCubemap.render(commandBuffer, frameIndex);
     }
 
 }

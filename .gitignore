@@ -21,6 +21,8 @@ build/
 
 # Visual Studio 2015/2017 cache/options directory
 .vs/
+.vscode/
+.pi/
 # Uncomment if you have tasks that create the project's static files in wwwroot
 #wwwroot/
 
@@ -357,3 +359,27 @@ FodyWeavers.xsd
 Engine/hdr
 Engine/models
 Engine/textures
+
+imgui.ini
+
+Architecture Guide.md
+Restructure To-Do.md
+*.md
+
+/.clang-format
+
+# Local project instructions and documentation.
+/AGENTS.md
+/Architecture Guide.md
+/Restructure To-Do.md
+/VALIDATION_BASELINE.md
+/VALIDATION_BASELINE.MD
+/docs/
+
+
+*.pdf
+assets/*
+!assets/scenes/
+assets/scenes/*
+!assets/scenes/phase0_test.json
+!assets/scenes/physics_demo.json

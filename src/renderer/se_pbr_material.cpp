@@ -1,5 +1,12 @@
 #include "engine/renderer/se_pbr_material.hpp"
+#include "engine/vulkan/se_device.hpp"
+#include "engine/vulkan/se_deferred_disposal.hpp"
+#include "engine/renderer/se_texture.hpp"
+#include "engine/core/se_camera.hpp"
+#include "engine/core/se_frame_config.hpp"
 #include "engine/renderer/se_swap_chain.hpp"
+#include "engine/vulkan/se_vk_result.hpp"
+#include <cstring>
 
 // libs
 #define GLM_FORCE_RADIANS
@@ -11,6 +18,7 @@
 #include <array>
 #include <cassert>
 #include <stdexcept>
+#include <utility>
 
 namespace se
 {
@@ -31,12 +39,13 @@ namespace se
 		std::optional<std::shared_ptr<SETexture>> roughnessTexture,
 		std::optional<std::shared_ptr<SETexture>> aoTexture,
         std::optional<std::shared_ptr<SETexture>> heightTexture)
-		: seDevice{ device }, pipelineLayout{ pipelineLayout }, pipeline{ pipeline },  
+		: Resource(guid, name), seDevice{ device }, disposalRecord{device.makeDisposalRecord()},
+		pipelineLayout{ pipelineLayout }, pipeline{ pipeline },
 		descriptorSetLayout {descSetLayout}, dummyTexture{ dummyTexture }, diffuseTexture{diffuseTexture},
 		  normalTexture{normalTexture}, metallicTexture{metallicTexture},
-		  roughnessTexture{roughnessTexture}, aoTexture{aoTexture}, heightTexture{heightTexture},
-		Resource(guid, name)
+		  roughnessTexture{roughnessTexture}, aoTexture{aoTexture}, heightTexture{heightTexture}
 	{
+		disposalRecord->payload.emplace<DescriptorBufferDisposal>();
         flags.color = { 1.0f, 1.0f, 1.0f }; // Default color
 		flags.hasDiffuseMap = diffuseTexture.has_value();
 		flags.hasNormalMap = normalTexture.has_value();
@@ -48,45 +57,79 @@ namespace se
 		flags.metallic = metallic;
 		flags.roughness = roughness;
 		flags.ao = ao;
-		
 
-		createUniformBuffer();
-		createDescriptorSets();
+        flags.uvScaleX = 1.0;
+        flags.uvScaleY = 1.0;
+		
+		try
+		{
+			createUniformBuffer();
+			createDescriptorSets();
+		}
+		catch (...)
+		{
+			destroyOwnedHandles();
+			throw;
+		}
+	}
+
+	SEMaterial::~SEMaterial()
+	{
+		destroyOwnedHandles();
+	}
+
+	void SEMaterial::destroyOwnedHandles() noexcept
+	{
+		if (!disposalRecord) return; // Already transferred, including constructor rollback.
+
+		auto& payload = std::get<DescriptorBufferDisposal>(disposalRecord->payload);
+		payload.pool = seDevice.getDescriptorPool(); // Borrowed; never retire the pool here.
+		assert(descriptorSets.size() <= payload.sets.size());
+		bool ownsHandles = false;
+		for (size_t i = 0; i < descriptorSets.size(); ++i)
+		{
+			payload.sets[i] = std::exchange(descriptorSets[i], VK_NULL_HANDLE);
+			ownsHandles |= payload.sets[i] != VK_NULL_HANDLE;
+		}
+		descriptorSets.clear();
+		for (size_t i = 0; i < matBuffers.size(); ++i)
+		{
+			// Only owned flags allocations; camera buffers and pipeline/layouts are borrowed.
+			auto& allocation = payload.allocations[i];
+			allocation = {std::exchange(matBuffers[i], VK_NULL_HANDLE),
+				std::exchange(matBufferMemories[i], VK_NULL_HANDLE), matBuffersMapped[i] != nullptr};
+			matBuffersMapped[i] = nullptr;
+			ownsHandles |= allocation.buffer != VK_NULL_HANDLE || allocation.memory != VK_NULL_HANDLE;
+		}
+		if (ownsHandles)
+			seDevice.retire(std::move(disposalRecord));
+		else
+			disposalRecord.reset(); // Early failure acquired no Vulkan ownership.
 	}
 
 	void SEMaterial::createUniformBuffer()
 	{
 		VkDeviceSize bufferSize = sizeof(MaterialFlags);
 
-		// Create the buffer (assuming seDevice.createBuffer handles all buffer creation tasks)
-		seDevice.createBuffer(
-			bufferSize,
-			VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-			matBuffer,
-			matBufferMemory);
-
-		// Map the buffer memory
-		VkResult result = vkMapMemory(seDevice.device(), matBufferMemory, 0, bufferSize, 0, &matBufferMapped);
-		if (result != VK_SUCCESS)
+		for (size_t i = 0; i < matBuffers.size(); ++i)
 		{
-			throw std::runtime_error("Failed to map uniform buffer memory!");
+			seDevice.createBuffer(
+				bufferSize,
+				VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+				matBuffers[i],
+				matBufferMemories[i]);
+
+			checkVkResult(vkMapMemory(seDevice.device(), matBufferMemories[i], 0, bufferSize, 0, &matBuffersMapped[i]),
+				"vkMapMemory(material buffer)");
+
+			// Initialize before use; coherent memory needs no explicit flush.
+			memcpy(matBuffersMapped[i], &flags, sizeof(flags));
 		}
-
-		// Copy data to the mapped memory
-		memcpy(matBufferMapped, &flags, sizeof(flags));
-
-		// No need to flush for coherent memory, but if non-coherent memory is used:
-		// VkMappedMemoryRange memoryRange{};
-		// memoryRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-		// memoryRange.memory = matBufferMemory;
-		// memoryRange.offset = 0;
-		// memoryRange.size = VK_WHOLE_SIZE;
-		// vkFlushMappedMemoryRanges(seDevice.device(), 1, &memoryRange);
 	}
 	void SEMaterial::createDescriptorSets()
 	{
-		size_t framesInFlight = SESwapChain::MAX_FRAMES_IN_FLIGHT;
+		size_t framesInFlight = MAX_FRAMES_IN_FLIGHT;
 		descriptorSets.resize(framesInFlight);
 		needUpdate.resize(framesInFlight, false);
 
@@ -94,7 +137,8 @@ namespace se
 		{
 			if (descriptorSets[i] != VK_NULL_HANDLE)
 			{
-				vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSets[i]);
+				seDevice.logResult(vkFreeDescriptorSets(seDevice.device(), seDevice.getDescriptorPool(), 1, &descriptorSets[i]),
+					"vkFreeDescriptorSets(SEMaterial frame)");
 			}
 
 			VkDescriptorSetAllocateInfo allocInfo{};
@@ -103,10 +147,8 @@ namespace se
 			allocInfo.descriptorSetCount = 1;
 			allocInfo.pSetLayouts = &descriptorSetLayout;
 
-			if (vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSets[i]) != VK_SUCCESS)
-			{
-				throw std::runtime_error("failed to allocate descriptor sets!");
-			}
+			checkVkResult(vkAllocateDescriptorSets(seDevice.device(), &allocInfo, &descriptorSets[i]),
+				"vkAllocateDescriptorSets(material)");
 
 			// Update descriptor set right after allocation with default/static data if needed
 			updateDescriptorSet(i);
@@ -115,7 +157,8 @@ namespace se
 
     void SEMaterial::updateDescriptorSet(size_t frameIndex)
     {
-        memcpy(matBufferMapped, &flags, sizeof(flags));
+        // Runtime callers have waited for this frame slot's fence before updating it.
+        memcpy(matBuffersMapped[frameIndex], &flags, sizeof(flags));
 
         std::vector<VkBuffer> uniformBuffers = seDevice.getUniformBuffers();
         VkDescriptorBufferInfo bufferInfo{};
@@ -124,7 +167,7 @@ namespace se
         bufferInfo.range = sizeof(UniformBufferObject);
 
         VkDescriptorBufferInfo matBufferInfo{};
-        matBufferInfo.buffer = matBuffer;
+        matBufferInfo.buffer = matBuffers[frameIndex];
         matBufferInfo.offset = 0;
         matBufferInfo.range = sizeof(MaterialFlags);
 
