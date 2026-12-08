@@ -48,7 +48,7 @@ App::App()
 {
     try
     {
-    seCubemap = std::make_unique<se::SECubemap>(seDevice, seRenderer, "assets/hdr/snowy_forest_4k.hdr");
+    seCubemap = std::make_unique<se::SECubemap>(seDevice, seRenderer, "assets/hdr/rostock_laage_airport_2k.hdr");
     PBR = std::make_unique<se::PBR>(seDevice, seRenderer.getOffscreenRenderer()->getRenderPass(), *seCubemap);
     ParticleSystem = std::make_unique<se::ParticleSystem>(seDevice, seRenderer.getOffscreenRenderer()->getRenderPass());
     PostProcess = std::make_unique<se::SEPostProcess>(seDevice, seRenderer.getSwapChainRenderPass());

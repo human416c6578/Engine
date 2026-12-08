@@ -383,3 +383,11 @@ assets/*
 assets/scenes/*
 !assets/scenes/phase0_test.json
 !assets/scenes/physics_demo.json
+
+# Minimal assets needed by EngineApp at startup.
+!assets/hdr/
+assets/hdr/*
+!assets/hdr/rostock_laage_airport_2k.hdr
+!assets/textures/
+assets/textures/*
+!assets/textures/dummy.jpg

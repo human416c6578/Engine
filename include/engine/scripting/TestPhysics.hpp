@@ -81,7 +81,7 @@ namespace se {
                 if (!mesh || !material) return;
 
                 const glm::vec3 position = owner->getTransform().translation +
-                    glm::vec3{random(-6.0f, 6.0f), -8.0f, random(-6.0f, 6.0f)};
+                    glm::vec3{random(-7.0f, 7.0f), -14.5f, random(-7.0f, 7.0f)};
                 spawnObject(context, shape, mesh, material, position);
             });
         }
@@ -119,9 +119,9 @@ namespace se {
                             shape == Shape::Cube ? cubeMesh : cylinderMesh;
                 const std::size_t index = bodies.size();
                 const glm::vec3 position = owner->getTransform().translation + glm::vec3{
-                    (static_cast<int>(index % 20) - 9.5f) * .65f + random(-.04f, .04f),
-                    1.5f - static_cast<int>(index / 400) * .65f + random(-.04f, .04f),
-                    (static_cast<int>((index / 20) % 20) - 9.5f) * .65f + random(-.04f, .04f)};
+                    (static_cast<int>(index % 20) - 9.5f) * .75f + random(-.04f, .04f),
+                    -1.5f - static_cast<int>(index / 400) * 1.4f + random(-.04f, .04f),
+                    (static_cast<int>((index / 20) % 20) - 9.5f) * .75f + random(-.04f, .04f)};
                 spawnObject(context, shape, mesh, material, position);
             }
             log::info("PhysicsStress", "%d spheres, %d cubes, %d cylinders (%zu total)",

@@ -18,19 +18,19 @@ namespace se {
 
                 if (context.input.isKeyPressed(GLFW_KEY_LEFT))
                 {
-                    transform.translation.x += dt * speed;
+                    transform.translation.x -= dt * speed;
                 }
                 if (context.input.isKeyPressed(GLFW_KEY_RIGHT))
                 {
-                    transform.translation.x -= dt * speed;
+                    transform.translation.x += dt * speed;
                 }
                 if (context.input.isKeyPressed(GLFW_KEY_UP))
                 {
-                    transform.translation.z -= dt * speed;
+                    transform.translation.z += dt * speed;
                 }
                 if (context.input.isKeyPressed(GLFW_KEY_DOWN))
                 {
-                    transform.translation.z += dt * speed;
+                    transform.translation.z -= dt * speed;
                 }
                 if (context.input.isKeyPressed(GLFW_KEY_LEFT_CONTROL))
                 {
